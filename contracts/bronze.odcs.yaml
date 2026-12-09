@@ -1,0 +1,128 @@
+apiVersion: v3.0.0
+kind: DataContract
+id: bronze-v2-journaliere
+name: Bronze - climatologie journaliere (brut)
+version: 1.0.0
+status: active
+domain: meteo
+dataProduct: prevision-temperature
+tenant: esgi-m2-iabd
+
+description:
+  purpose: >-
+    Copie fidele et immuable des reponses de l'API climato (endpoint
+    /v2/journaliere), conservee telle quelle pour garantir la tracabilite
+    et le rejeu complet de la chaine Bronze -> Silver -> Gold.
+  usage: >-
+    Consomme uniquement par la couche Silver, qui nettoie et harmonise ces
+    donnees brutes. Ne pas utiliser directement pour l'analyse.
+  limitations: >-
+    Donnees non nettoyees : peuvent contenir des valeurs manquantes ou
+    aberrantes. La fraicheur depend de la publication par la source.
+
+servers:
+  - server: local-bronze
+    type: local
+    format: json
+    path: ./data/bronze/v2_journaliere/station={station}/annee={annee}/ingestion_{horodatage}.json
+    description: Un fichier JSON brut par station et par annee, partitionne.
+
+schema:
+  - name: mesure_journaliere_brute
+    logicalType: object
+    physicalType: json
+    description: Une mesure par station et par jour, telle que renvoyee par l'API.
+    properties:
+      - name: ic_id
+        logicalType: string
+        physicalType: text
+        required: true
+        description: Identifiant Infoclimat de la station.
+      - name: mfid
+        logicalType: string
+        physicalType: text
+        required: false
+        description: Identifiant Meteo-France de la station.
+      - name: date
+        logicalType: date
+        physicalType: text
+        required: true
+        description: Jour de la mesure (format AAAA-MM-JJ, texte a ce stade).
+      - name: tn
+        logicalType: number
+        physicalType: double
+        required: false
+        description: Temperature minimale du jour (degres Celsius).
+      - name: tx
+        logicalType: number
+        physicalType: double
+        required: false
+        description: Temperature maximale du jour (degres Celsius).
+      - name: tm
+        logicalType: number
+        physicalType: double
+        required: false
+        description: Temperature moyenne du jour (degres Celsius).
+      - name: rr
+        logicalType: number
+        physicalType: double
+        required: false
+        description: Cumul de precipitations du jour (millimetres).
+      - name: n_obs
+        logicalType: integer
+        physicalType: bigint
+        required: false
+        description: Nombre de mesures recues dans la journee (48 attendues).
+      - name: n_obs_rejetees
+        logicalType: integer
+        physicalType: bigint
+        required: false
+        description: Nombre de mesures ecartees par le fournisseur.
+
+  - name: meta_ingestion
+    logicalType: object
+    physicalType: json
+    description: Metadonnees de provenance ajoutees a l'ingestion (tracabilite).
+    properties:
+      - name: source
+        logicalType: string
+        physicalType: text
+        required: true
+        description: URL de l'API source.
+      - name: ingere_le
+        logicalType: string
+        physicalType: text
+        required: true
+        description: Horodatage UTC du telechargement (AAAAMMJJThhmmssZ).
+      - name: checksum_sha256
+        logicalType: string
+        physicalType: text
+        required: true
+        description: Empreinte SHA-256 des mesures, pour l'idempotence.
+
+slaProperties:
+  - property: frequency
+    value: 1
+    unit: d
+    description: Ingestion quotidienne (batch).
+  - property: retention
+    value: 10
+    unit: y
+    description: Historique conserve depuis 2015.
+
+team:
+  - username: nassilya
+    role: owner
+    description: Responsable de la couche Bronze (ingestion).
+
+support:
+  - channel: equipe-projet
+    url: https://github.com/Rachelllle/weather-short-term-forecast/issues
+    tool: other
+    scope: interactive
+
+tags:
+  - bronze
+  - meteo
+  - ingestion
+  - immuable
