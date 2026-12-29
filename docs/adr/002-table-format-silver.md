@@ -1,4 +1,4 @@
-# ADR-002 : format de table du Silver (Parquet, Iceberg ou Delta)
+# ADR 002 : format de table du Silver (Parquet, Iceberg ou Delta)
 
 - Statut : accepté
 - Date : 2026-12-29

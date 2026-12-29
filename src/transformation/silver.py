@@ -6,13 +6,17 @@ Chaque ligne du Bronze a un seul devenir :
   - doublon     : même station et même jour qu'une ligne plus récente
 
 Contrôles qualité (qc_motifs) :
-  Q1 clé ou date illisible                       -> INVALIDE
-  Q2 tn > tx                                     -> INVALIDE
-  Q3 température hors de [-50, 60] °C            -> INVALIDE
-  Q4 rr négatif (rr est vidé)                    -> SUSPECT
-  Q5 tm hors de l'intervalle [tn, tx]            -> SUSPECT
-  Q6 jour incomplet : tm absent, moins de 24 observations,
-     extrêmes « partiels » ou jour absent du Bronze -> SUSPECT
+  Q1 clé ou date illisible                          -> INVALIDE
+  Q2 tn > tx                                        -> INVALIDE
+  Q3 température hors de [-40, 50] °C               -> INVALIDE
+  Q4 rr négatif ou supérieur à 400 mm (rr est vidé) -> SUSPECT
+  Q5 tm hors de l'intervalle [tn, tx]               -> SUSPECT
+  Q6 jour incomplet : tm absent, moins de 40 observations
+     ou jour absent du Bronze                       -> SUSPECT
+
+Colonnes lues par le Gold : station, date, tn, tx, tm, rr, jour_complet.
+Un jour en quarantaine reste dans le Silver comme ligne vide (jour_present vrai,
+temperatures_invalides vrai pour Q2 et Q3).
 
 Usage :
     python src/transformation/silver.py            # incrémental (seulement les nouveaux fichiers Bronze)
@@ -31,9 +35,10 @@ from pyspark.sql import DataFrame, SparkSession, Window
 from pyspark.sql import functions as F
 
 RACINE = Path(__file__).resolve().parents[2]
-TEMPERATURES = ["tn", "tx", "tm", "tntxm"]
-TEMP_MIN, TEMP_MAX = -50, 60
-OBS_MIN = 24  # une journée complète compte 48 observations (une toutes les 30 minutes)
+TEMPERATURES = ["tn", "tx", "tm"]  # tntxm est identique à tm : absent du Silver
+TEMP_MIN, TEMP_MAX = -40.0, 50.0
+PLUIE_MAX = 400.0
+N_OBS_MIN = 40  # une journée complète compte 48 observations (une toutes les 30 minutes)
 MOTIF_FICHIER = "ingestion_*.json"
 
 # Schéma attendu des fichiers Bronze ; _corrupt_record récupère les fichiers illisibles
@@ -47,13 +52,13 @@ SCHEMA = """
 """
 
 COLONNES_SILVER = [
-    "ic_id", "mfid", "date", *TEMPERATURES, "rr", "n_obs", "n_obs_rejetees", "statut_extremes",
-    "donnee_manquante", "qc_flag", "qc_motifs", "batch_id", "ingere_le", "fichier_source",
-    "annee", "mois",
+    "station", "mfid", "date", *TEMPERATURES, "rr", "n_obs", "n_obs_rejetees",
+    "jour_present", "jour_complet", "temperatures_invalides", "pluie_invalide",
+    "qc_flag", "qc_motifs", "batch_id", "ingere_le", "fichier_source", "annee", "mois",
 ]
 COLONNES_QUARANTAINE = [
-    "ic_id", "mfid", "date_brute", *TEMPERATURES, "rr", "n_obs", "n_obs_rejetees", "statut_extremes",
-    "qc_motifs", "batch_id", "ingere_le", "fichier_source", "annee", "mois",
+    "station", "mfid", "date_brute", *TEMPERATURES, "tntxm", "rr", "n_obs", "n_obs_rejetees",
+    "statut_extremes", "qc_motifs", "batch_id", "ingere_le", "fichier_source", "annee", "mois",
 ]
 
 
@@ -107,13 +112,17 @@ def lire_bronze(spark: SparkSession, chemins: list[str]) -> tuple[DataFrame, Dat
         .option("multiLine", True)
         .option("mode", "PERMISSIVE")
         .json(chemins)
-        .withColumn("fichier_source", F.col("_metadata.file_path"))
+        .withColumn("chemin", F.col("_metadata.file_path"))
+        # Nom du fichier seulement : le chemin complet change d'une machine à l'autre
+        .withColumn("fichier_source", F.element_at(F.split("chemin", "/"), -1))
         .withColumn(
             "batch_id",
             F.coalesce(
                 F.col("meta_ingestion.batch_id"),
+                # même identifiant que le journal des batchs du Bronze : station-année
+                F.nullif(F.regexp_replace(F.regexp_extract("chemin", r"station=([^/]+)/annee=(\d+)/", 0),
+                                          r"station=([^/]+)/annee=(\d+)/", "$1-$2"), F.lit("")),
                 F.col("meta_ingestion.ingere_le"),
-                F.nullif(F.regexp_extract("fichier_source", r"ingestion_([^/]+)\.json$", 1), F.lit("")),
                 F.col("fichier_source"),
             ),
         )
@@ -132,7 +141,7 @@ def lire_bronze(spark: SparkSession, chemins: list[str]) -> tuple[DataFrame, Dat
         F.col("meta_ingestion.parametres.from").alias("fenetre_debut"),
         "batch_id",
         "fichier_source",
-    ).select("m.*", "ingere_le", "fenetre_debut", "batch_id", "fichier_source")
+    ).select("m.*", "ingere_le", "fenetre_debut", "batch_id", "fichier_source").withColumnRenamed("ic_id", "station")
     return fichiers, mesures
 
 
@@ -148,10 +157,10 @@ def preparer(mesures: DataFrame) -> DataFrame:
 
 def classer(df: DataFrame) -> DataFrame:
     """Ajoute devenir, qc_flag et qc_motifs à des mesures préparées (voir preparer)."""
-    cle_ko = F.col("date").isNull() | F.col("ic_id").isNull() | (F.trim("ic_id") == "")
+    cle_ko = F.col("date").isNull() | F.col("station").isNull() | (F.trim("station") == "")
 
     # Doublons : on garde la ligne ingérée le plus récemment
-    plus_recent = Window.partitionBy("ic_id", "date").orderBy(
+    plus_recent = Window.partitionBy("station", "date").orderBy(
         F.col("ingere_le").desc_nulls_last(), F.col("fichier_source").desc()
     )
     df = (
@@ -169,16 +178,15 @@ def classer(df: DataFrame) -> DataFrame:
         "Q1": cle_ko,
         "Q2": faux_si_nul(F.col("tn") > F.col("tx")),
         "Q3": faux_si_nul(hors_plage),
-        "Q4": faux_si_nul(F.col("rr") < 0),
+        "Q4": faux_si_nul((F.col("rr") < 0) | (F.col("rr") > PLUIE_MAX)),
         "Q5": faux_si_nul((F.col("tm") < F.col("tn")) | (F.col("tm") > F.col("tx"))),
-        "Q6": F.col("tm").isNull()
-        | faux_si_nul(F.col("n_obs") < OBS_MIN)
-        | faux_si_nul(F.col("statut_extremes") != "quotidien"),
+        "Q6": F.col("tm").isNull() | faux_si_nul(F.col("n_obs") < N_OBS_MIN),
     }
     motifs = F.array_compact(F.array(*[F.when(c, F.lit(q)) for q, c in controles.items()]))
     invalide = controles["Q1"] | controles["Q2"] | controles["Q3"]
     return (
         df.withColumn("qc_motifs", motifs)
+        .withColumn("pluie_invalide", controles["Q4"])
         .withColumn("rr", F.when(controles["Q4"], None).otherwise(F.col("rr")))
         .withColumn(
             "qc_flag",
@@ -191,27 +199,43 @@ def classer(df: DataFrame) -> DataFrame:
     )
 
 
-def completer_calendrier(spark: SparkSession, silver: DataFrame, bornes: dict, mois_cibles: set) -> DataFrame:
+def completer_calendrier(
+    spark: SparkSession, silver: DataFrame, ecartees: DataFrame, bornes: dict, mois_cibles: set
+) -> DataFrame:
     """Une ligne par jour et par station dans les mois recalculés, même sans mesure."""
-    lignes = [(ic_id, mfid, debut, fin) for ic_id, (mfid, debut, fin) in bornes.items()]
-    stations = spark.createDataFrame(lignes, "ic_id STRING, mfid_station STRING, debut DATE, fin DATE")
+    lignes = [(station, mfid, debut, fin) for station, (mfid, debut, fin) in bornes.items()]
+    stations = spark.createDataFrame(lignes, "station STRING, mfid_station STRING, debut DATE, fin DATE")
     cibles = spark.createDataFrame(sorted(mois_cibles), "annee INT, mois INT")
     calendrier = (
         stations.select(
-            "ic_id", "mfid_station", F.explode(F.sequence("debut", "fin", F.expr("interval 1 day"))).alias("date")
+            "station", "mfid_station", F.explode(F.sequence("debut", "fin", F.expr("interval 1 day"))).alias("date")
         )
         .withColumn("annee", F.year("date"))
         .withColumn("mois", F.month("date"))
         .join(F.broadcast(cibles), ["annee", "mois"], "left_semi")
     )
+    # Un jour en quarantaine garde sa trace dans le Silver : présent, mais sans valeur
+    en_quarantaine = ecartees.filter(F.col("date").isNotNull()).select(
+        "station", "date", F.col("qc_motifs").alias("motifs_quarantaine")
+    )
+    q2_q3 = F.coalesce(
+        F.array_contains("motifs_quarantaine", "Q2") | F.array_contains("motifs_quarantaine", "Q3"), F.lit(False)
+    )
     return (
-        calendrier.join(silver.drop("annee", "mois"), ["ic_id", "date"], "left")
+        calendrier.join(silver.drop("annee", "mois"), ["station", "date"], "left")
+        .join(en_quarantaine, ["station", "date"], "left")
         .withColumn("mfid", F.coalesce("mfid", "mfid_station"))
         .withColumn("annee", F.year("date"))
         .withColumn("mois", F.month("date"))
-        .withColumn("donnee_manquante", F.col("tm").isNull())
+        .withColumn("jour_present", F.col("fichier_source").isNotNull() | F.col("motifs_quarantaine").isNotNull())
+        .withColumn("jour_complet", F.coalesce(F.col("n_obs") >= N_OBS_MIN, F.lit(False)))
+        .withColumn("temperatures_invalides", q2_q3)
+        .withColumn("pluie_invalide", F.coalesce("pluie_invalide", F.lit(False)))
         .withColumn("qc_flag", F.coalesce("qc_flag", F.lit("SUSPECT")))
-        .withColumn("qc_motifs", F.coalesce("qc_motifs", F.array(F.lit("Q6"))))
+        .withColumn(
+            "qc_motifs",
+            F.coalesce("qc_motifs", F.array_union(F.coalesce("motifs_quarantaine", F.array()), F.array(F.lit("Q6")))),
+        )
         .select(*COLONNES_SILVER)
     )
 
@@ -285,12 +309,12 @@ def creer_session() -> SparkSession:
 def bornes_stations(df: DataFrame) -> dict:
     """Station -> (mfid, premier jour, dernier jour)."""
     lignes = (
-        df.filter(F.col("date").isNotNull() & F.col("ic_id").isNotNull())
-        .groupBy("ic_id")
+        df.filter(F.col("date").isNotNull() & F.col("station").isNotNull())
+        .groupBy("station")
         .agg(F.first("mfid", ignorenulls=True).alias("mfid"), F.min("date").alias("debut"), F.max("date").alias("fin"))
         .collect()
     )
-    return {r["ic_id"]: (r["mfid"], r["debut"], r["fin"]) for r in lignes}
+    return {r["station"]: (r["mfid"], r["debut"], r["fin"]) for r in lignes}
 
 
 def fusionner_bornes(anciennes: dict, nouvelles: dict) -> dict:
@@ -367,16 +391,16 @@ def executer(spark: SparkSession, bronze: Path, silver: Path, complet: bool = Fa
     classes = classer(preparer(mesures).join(F.broadcast(cibles_df), ["annee", "mois"], "left_semi")).cache()
 
     gardees = classes.filter("devenir = 'silver'")
-    ecrire(completer_calendrier(spark, gardees, bornes, cibles), table, ["ic_id", "date"], complet)
+    ecartees = classes.filter("devenir = 'quarantaine'")
+    ecrire(completer_calendrier(spark, gardees, ecartees, bornes, cibles), table, ["station", "date"], complet)
 
-    ecartees = classes.filter("devenir = 'quarantaine'").select(*COLONNES_QUARANTAINE)
     if complet:
         shutil.rmtree(quarantaine, ignore_errors=True)
     else:
         supprimer_partitions(quarantaine, cibles)
-    ecartees.repartition("annee", "mois").write.mode("append").partitionBy("annee", "mois").parquet(
-        quarantaine.as_posix()
-    )
+    ecartees.select(*COLONNES_QUARANTAINE).repartition("annee", "mois").write.mode("append").partitionBy(
+        "annee", "mois"
+    ).parquet(quarantaine.as_posix())
 
     # La partition (0, 0) du bilan décrit les fichiers : elle est réécrite à chaque run
     ecrire(construire_bilan(classes, fichiers), bilan_dossier, ["batch_id"], complet)

@@ -37,8 +37,9 @@ def ecrire_bronze(bronze, annee, ingere_le, mesures, n=None):
     (dossier / f"ingestion_{ingere_le}.json").write_text(json.dumps(contenu), encoding="utf-8")
 
 
-def annee_complete(annee, **valeurs):
-    jours = (date(annee + 1, 1, 1) - date(annee, 1, 1)).days
+def debut_annee(annee, **valeurs):
+    """Janvier à avril : assez de mois pour tester les partitions, sans alourdir Spark."""
+    jours = (date(annee, 5, 1) - date(annee, 1, 1)).days
     return [mesure(date(annee, 1, 1) + timedelta(days=i), **valeurs) for i in range(jours)]
 
 
@@ -52,12 +53,12 @@ def fichiers_parquet(dossier):
 
 def contenu(spark, silver):
     lignes = lire(spark, silver / "journaliere").drop("fichier_source").collect()
-    return [tuple(r) for r in sorted(lignes, key=lambda r: (r["ic_id"], r["date"]))]
+    return [tuple(r) for r in sorted(lignes, key=lambda r: (r["station"], r["date"]))]
 
 
 def construire_bronze_historique(bronze):
-    ecrire_bronze(bronze, 2018, "20260101T000000Z", annee_complete(2018))
-    ecrire_bronze(bronze, 2019, "20260101T000001Z", annee_complete(2019))
+    ecrire_bronze(bronze, 2018, "20260101T000000Z", debut_annee(2018))
+    ecrire_bronze(bronze, 2019, "20260101T000001Z", debut_annee(2019))
 
 
 def test_controles_qualite_et_reconciliation(spark, tmp_path):
@@ -84,25 +85,32 @@ def test_controles_qualite_et_reconciliation(spark, tmp_path):
 
     s.executer(spark, bronze, silver)
 
+    colonnes = set(lire(spark, silver / "journaliere").columns)
+    assert {"station", "date", "tn", "tx", "tm", "rr", "jour_complet"} <= colonnes  # lues par le Gold
+    assert not {"ic_id", "tntxm", "statut_extremes"} & colonnes
+
     table = {r["date"]: r for r in lire(spark, silver / "journaliere").collect()}
-    assert table[date(2020, 1, 1)]["qc_flag"] == "OK"
+    assert table[date(2020, 1, 1)]["qc_flag"] == "OK" and table[date(2020, 1, 1)]["jour_complet"]
     assert table[date(2020, 1, 4)]["qc_flag"] == "SUSPECT" and table[date(2020, 1, 4)]["rr"] is None
+    assert table[date(2020, 1, 4)]["pluie_invalide"]
     assert table[date(2020, 1, 5)]["qc_motifs"] == ["Q5"]
-    assert table[date(2020, 1, 6)]["qc_motifs"] == ["Q6"]
+    assert table[date(2020, 1, 6)]["qc_motifs"] == ["Q6"] and not table[date(2020, 1, 6)]["jour_complet"]
     assert table[date(2020, 1, 8)]["tm"] == 11.0
-    # Les jours INVALIDES sont retirés du Silver et remplacés par une ligne vide du calendrier
+    # Les jours INVALIDES sont retirés du Silver et remplacés par une ligne sans valeur
     for jour in (2, 3):
-        assert table[date(2020, 1, jour)]["donnee_manquante"] and table[date(2020, 1, jour)]["tm"] is None
+        ligne = table[date(2020, 1, jour)]
+        assert ligne["jour_present"] and ligne["temperatures_invalides"] and ligne["tm"] is None
+        assert not ligne["jour_complet"]
 
     quarantaine = {r["date_brute"]: r["qc_motifs"] for r in lire(spark, silver / "quarantaine").collect()}
     assert quarantaine == {"2020-01-02": ["Q2", "Q5"], "2020-01-03": ["Q3"], "pas-une-date": ["Q1"]}
 
+    # Même identifiant de batch que le journal du Bronze : station-année
     bilan = {r["batch_id"]: r for r in s.reconciliation_par_batch(lire(spark, silver / "bilan_batch")).collect()}
-    premier = bilan["20260101T000000Z"]
-    assert (premier["bronze"], premier["silver"], premier["doublons"], premier["quarantaine"]) == (8, 4, 1, 3)
-    assert premier["statut"] == "OK" and bilan["20260102T000000Z"]["statut"] == "OK"
-    assert bilan["20260103T000000Z"]["statut"] == "ILLISIBLE"
-    assert bilan["20260104T000000Z"]["statut"] == "ILLISIBLE"
+    batch = bilan["A-2020"]  # fichier d'origine (8 lignes) + correction (1 ligne)
+    assert (batch["bronze"], batch["silver"], batch["doublons"], batch["quarantaine"]) == (9, 5, 1, 3)
+    assert batch["statut"] == "OK"
+    assert bilan["A-2021"]["statut"] == "ILLISIBLE" and bilan["A-2021"]["fichiers_illisibles"] == 2
 
 
 def test_ecart_si_le_fichier_declare_plus_de_lignes_que_recu(spark, tmp_path):
@@ -147,10 +155,10 @@ def test_meme_fichier_reingere_ne_cree_pas_de_doublon(spark, tmp_path):
     assert lire(spark, silver / "journaliere").count() == lignes
 
     # Même contenu sous un autre nom : le fichier est relu, mais les lignes sont dédoublonnées
-    ecrire_bronze(bronze, 2018, "20260301T000000Z", annee_complete(2018))
+    ecrire_bronze(bronze, 2018, "20260301T000000Z", debut_annee(2018))
     s.executer(spark, bronze, silver)
     table = lire(spark, silver / "journaliere")
-    assert table.count() == lignes and table.select("ic_id", "date").distinct().count() == lignes
+    assert table.count() == lignes and table.select("station", "date").distinct().count() == lignes
 
 
 def test_panne_pendant_l_ecriture_puis_reprise(spark, tmp_path, monkeypatch):
@@ -159,7 +167,7 @@ def test_panne_pendant_l_ecriture_puis_reprise(spark, tmp_path, monkeypatch):
     s.executer(spark, bronze, silver)
 
     ecrire_bronze(bronze, 2018, "20260201T000000Z", [mesure("2018-03-10", tm=12.5)])
-    ecrire_bronze(bronze, 2020, "20260202T000000Z", annee_complete(2020))
+    ecrire_bronze(bronze, 2020, "20260202T000000Z", debut_annee(2020))
 
     def panne(*_):
         raise RuntimeError("coupure")
@@ -186,4 +194,4 @@ def test_calendrier_comble_les_mois_entre_deux_arrivees(spark, tmp_path):
 
     table = lire(spark, silver / "journaliere")
     assert table.count() == (date(2018, 6, 15) - date(2018, 1, 1)).days + 1
-    assert table.filter("date = '2018-04-01'").first()["donnee_manquante"]
+    assert not table.filter("date = '2018-04-01'").first()["jour_present"]

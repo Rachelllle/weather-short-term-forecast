@@ -30,7 +30,7 @@ La Licence Ouverte autorise la réutilisation des données à condition de citer
 
 La couche Gold et le modèle de prévision sont en cours de construction.
 
-Le détail des champs, des types et des règles de nettoyage est dans [docs/dictionnaire_donnees.md](docs/dictionnaire_donnees.md). Le contrat du Silver est dans [contracts/silver.odcs.yaml](contracts/silver.odcs.yaml) et le choix du format de table dans [docs/adr/ADR-002-table-format-silver.md](docs/adr/ADR-002-table-format-silver.md).
+Le détail des champs, des types et des règles de nettoyage est dans [docs/dictionnaire_donnees.md](docs/dictionnaire_donnees.md). Le contrat du Silver est dans [contracts/silver.odcs.yaml](contracts/silver.odcs.yaml) et le choix du format de table dans [docs/adr/002-table-format-silver.md](docs/adr/002-table-format-silver.md).
 
 ## Structure du dépôt
 

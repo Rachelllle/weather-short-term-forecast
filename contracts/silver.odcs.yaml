@@ -12,11 +12,11 @@ description:
     Table propre et contrôlée des observations météo journalières : une ligne par station et par jour.
     Elle alimente la couche Gold et le modèle de prévision de température à court terme.
   limitations: >-
-    Les jours invalides sont écartés vers la quarantaine et remplacés par une ligne vide (donnee_manquante = true).
+    Les jours invalides sont écartés vers la quarantaine et remplacés par une ligne sans valeur (jour_present = true, temperatures_invalides = true).
     Les valeurs SUSPECT sont conservées et doivent être filtrées par le consommateur selon son besoin.
   usage: >-
     Lecture seule. Filtrer sur qc_flag = 'OK' pour un entraînement strict, ou exclure les lignes
-    donnee_manquante = true. Source des données : Météo-France / Infoclimat, Licence Ouverte (Etalab) 2.0.
+    jour_complet = false (comme le fait le Gold). Source des données : Météo-France / Infoclimat, Licence Ouverte (Etalab) 2.0.
 tags:
   - silver
   - meteo
@@ -40,9 +40,9 @@ schema:
     quality:
       - type: sql
         name: cle_unique
-        description: Aucun doublon sur (ic_id, date).
+        description: Aucun doublon sur (station, date).
         dimension: uniqueness
-        query: SELECT COUNT(*) - COUNT(DISTINCT ic_id, date) FROM journaliere
+        query: SELECT COUNT(*) - COUNT(DISTINCT station, date) FROM journaliere
         mustBe: 0
       - type: sql
         name: qc_flag_jamais_invalide
@@ -52,20 +52,26 @@ schema:
         mustBe: 0
       - type: sql
         name: temperatures_coherentes
-        description: tn <= tm <= tx et températures dans [-50, 60] sur les lignes OK.
+        description: tn <= tm <= tx et températures dans [-40, 50] sur les lignes OK.
         dimension: consistency
         query: >-
           SELECT COUNT(*) FROM journaliere WHERE qc_flag = 'OK'
-          AND (tn > tx OR tm < tn OR tm > tx OR tn < -50 OR tx > 60)
+          AND (tn > tx OR tm < tn OR tm > tx OR tn < -40 OR tx > 50)
+        mustBe: 0
+      - type: sql
+        name: jour_complet_coherent
+        description: Un jour complet a au moins 40 observations.
+        dimension: consistency
+        query: SELECT COUNT(*) FROM journaliere WHERE jour_complet AND (n_obs IS NULL OR n_obs < 40)
         mustBe: 0
     properties:
-      - name: ic_id
+      - name: station
         logicalType: string
         physicalType: STRING
         required: true
         primaryKey: true
         primaryKeyPosition: 1
-        description: Identifiant Infoclimat de la station.
+        description: Identifiant Infoclimat de la station (ic_id dans l'API).
         classification: public
         examples: ["07486"]
       - name: mfid
@@ -85,10 +91,10 @@ schema:
       - name: tn
         logicalType: number
         physicalType: DOUBLE
-        description: Température minimale du jour, en °C. Vide si le jour est absent ou suspect de valeur impossible.
+        description: Température minimale du jour, en °C. Vide si le jour est absent ou si la valeur est impossible.
         logicalTypeOptions:
-          minimum: -50
-          maximum: 60
+          minimum: -40
+          maximum: 50
         customProperties:
           - property: unit
             value: degC
@@ -97,34 +103,28 @@ schema:
         physicalType: DOUBLE
         description: Température maximale du jour, en °C.
         logicalTypeOptions:
-          minimum: -50
-          maximum: 60
+          minimum: -40
+          maximum: 50
         customProperties:
           - property: unit
             value: degC
       - name: tm
         logicalType: number
         physicalType: DOUBLE
-        description: Température moyenne du jour, en °C.
+        description: Température moyenne du jour, en °C (identique à la moyenne de tn et tx, colonne tntxm supprimée).
         logicalTypeOptions:
-          minimum: -50
-          maximum: 60
-        customProperties:
-          - property: unit
-            value: degC
-      - name: tntxm
-        logicalType: number
-        physicalType: DOUBLE
-        description: Moyenne de tn et tx, en °C.
+          minimum: -40
+          maximum: 50
         customProperties:
           - property: unit
             value: degC
       - name: rr
         logicalType: number
         physicalType: DOUBLE
-        description: Cumul de précipitations du jour, en mm. Vidé si la valeur source est négative (contrôle Q4).
+        description: Cumul de précipitations du jour, en mm. Vidé si la valeur source est négative ou supérieure à 400 (contrôle Q4).
         logicalTypeOptions:
           minimum: 0
+          maximum: 400
         customProperties:
           - property: unit
             value: mm
@@ -136,16 +136,26 @@ schema:
         logicalType: integer
         physicalType: BIGINT
         description: Nombre d'observations écartées par le contrôle qualité de l'API.
-      - name: statut_extremes
-        logicalType: string
-        physicalType: STRING
-        description: Statut des extrêmes fourni par l'API.
-        examples: ["quotidien", "partiel"]
-      - name: donnee_manquante
+      - name: jour_present
         logicalType: boolean
         physicalType: BOOLEAN
         required: true
-        description: Vrai quand tm est vide ce jour-là (jour absent du Bronze ou jour mis en quarantaine).
+        description: Vrai si le jour existe dans le Bronze (y compris s'il est en quarantaine), faux pour un jour ajouté au calendrier.
+      - name: jour_complet
+        logicalType: boolean
+        physicalType: BOOLEAN
+        required: true
+        description: Vrai si le jour compte au moins 40 observations (n_obs >= 40). Le Gold vide les mesures des jours incomplets.
+      - name: temperatures_invalides
+        logicalType: boolean
+        physicalType: BOOLEAN
+        required: true
+        description: Vrai si les températures du jour ont été mises en quarantaine (contrôles Q2 ou Q3).
+      - name: pluie_invalide
+        logicalType: boolean
+        physicalType: BOOLEAN
+        required: true
+        description: Vrai si rr a été vidé (contrôle Q4).
       - name: qc_flag
         logicalType: string
         physicalType: STRING
@@ -163,7 +173,7 @@ schema:
       - name: batch_id
         logicalType: string
         physicalType: STRING
-        description: Identifiant du batch Bronze d'origine. Vide pour les lignes ajoutées au calendrier.
+        description: Identifiant du batch Bronze d'origine (station-année, comme data/bronze/_meta/batchs.json). Vide pour les lignes ajoutées au calendrier.
       - name: ingere_le
         logicalType: string
         physicalType: STRING
@@ -171,7 +181,7 @@ schema:
       - name: fichier_source
         logicalType: string
         physicalType: STRING
-        description: Chemin du fichier Bronze d'où vient la ligne. Vide pour les lignes ajoutées au calendrier.
+        description: Nom du fichier Bronze d'où vient la ligne. Vide pour les lignes ajoutées au calendrier.
       - name: annee
         logicalType: integer
         physicalType: INT
@@ -194,7 +204,7 @@ schema:
     physicalType: parquet
     description: Lignes INVALIDE écartées du Silver, conservées telles que reçues pour analyse et correction à la source.
     properties:
-      - name: ic_id
+      - name: station
         logicalType: string
         physicalType: STRING
         description: Identifiant de la station (peut être vide pour Q1).
@@ -256,7 +266,7 @@ schema:
       - name: fichier_source
         logicalType: string
         physicalType: STRING
-        description: Chemin du fichier Bronze d'origine.
+        description: Nom du fichier Bronze d'origine.
       - name: annee
         logicalType: integer
         physicalType: INT
@@ -348,4 +358,4 @@ customProperties:
   - property: upstreamContract
     value: contracts/bronze.odcs.yaml
   - property: controlesQualite
-    value: "Q1 clé ou date illisible (INVALIDE), Q2 tn > tx (INVALIDE), Q3 température hors de [-50, 60] (INVALIDE), Q4 rr négatif (SUSPECT), Q5 tm hors de [tn, tx] (SUSPECT), Q6 jour incomplet (SUSPECT)"
+    value: "Q1 clé ou date illisible (INVALIDE), Q2 tn > tx (INVALIDE), Q3 température hors de [-40, 50] (INVALIDE), Q4 rr négatif ou supérieur à 400 (SUSPECT), Q5 tm hors de [tn, tx] (SUSPECT), Q6 jour incomplet : moins de 40 observations ou tm absent (SUSPECT)"

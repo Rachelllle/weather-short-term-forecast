@@ -17,19 +17,22 @@ Contrôle & Règle & Flag & Traitement \\
 \hline
 Q1 & clé ou date illisible & INVALIDE & quarantaine \\
 Q2 & \texttt{tn} $>$ \texttt{tx} & INVALIDE & quarantaine \\
-Q3 & température hors de $[-50, 60]$ °C & INVALIDE & quarantaine \\
-Q4 & \texttt{rr} négatif & SUSPECT & \texttt{rr} vidé, ligne gardée \\
+Q3 & \texttt{tn}, \texttt{tx} ou \texttt{tm} hors de $[-40, 50]$ °C & INVALIDE & quarantaine \\
+Q4 & \texttt{rr} négatif ou supérieur à 400 mm & SUSPECT & \texttt{rr} vidé, ligne gardée \\
 Q5 & \texttt{tm} hors de $[\texttt{tn}, \texttt{tx}]$ & SUSPECT & ligne gardée \\
-Q6 & \texttt{tm} absent, moins de 24 observations, extrêmes partiels, jour absent & SUSPECT & ligne gardée \\
+Q6 & \texttt{tm} absent, moins de 40 observations, jour absent & SUSPECT & ligne gardée \\
 \hline
 \end{tabular}
 
 Les lignes INVALIDE vont dans \texttt{data/silver/quarantaine/} telles que reçues, avec leurs
-motifs, pour analyse. Le jour concerné apparaît dans le Silver comme une ligne vide
-(\texttt{donnee\_manquante} vrai, flag SUSPECT, motif Q6). Sur les données actuelles : 4\,289 lignes OK,
-1 ligne SUSPECT (jour du 2026-09-29, 3 observations seulement), aucune quarantaine.
+motifs, pour analyse. Le jour concerné reste dans le Silver comme une ligne sans valeur
+(\texttt{jour\_present} vrai, \texttt{temperatures\_invalides} vrai pour Q2 et Q3). Les indicateurs
+\texttt{jour\_present}, \texttt{jour\_complet}, \texttt{temperatures\_invalides} et \texttt{pluie\_invalide}
+sont conservés car le Gold lit \texttt{jour\_complet}. Sur les données actuelles : 4\,276 lignes OK,
+14 lignes SUSPECT (jours de moins de 40 observations), aucune quarantaine.
 
 \subsection{Réconciliation par batch}
+Un batch est une station et une année (\texttt{07486-2018}), comme dans le journal des batchs du Bronze.
 Chaque ligne du Bronze a un seul devenir : gardée dans le Silver, doublon, ou quarantaine.
 Pour chaque batch, on vérifie
 \[
@@ -66,4 +69,4 @@ sans nouveau fichier ne fait rien, et réingérer un même contenu ne crée aucu
 Parquet partitionné a été retenu plutôt qu'Iceberg ou Delta : volume inférieur à 1 Mo, un seul
 écrivain, aucune dépendance supplémentaire. L'absence de transactions est compensée par l'écriture
 idempotente et l'état enregistré en dernier. Le détail et les conditions d'un changement sont dans
-\texttt{docs/adr/ADR-002-table-format-silver.md}.
+\texttt{docs/adr/002-table-format-silver.md}.
