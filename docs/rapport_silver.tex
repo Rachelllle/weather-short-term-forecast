@@ -1,0 +1,69 @@
+\section{Couche Silver}
+
+\subsection{Rôle et grain}
+Le Silver transforme les réponses brutes du Bronze en une table propre, contrôlée et
+incrémentale : une ligne par station et par jour (clé \texttt{ic\_id} + \texttt{date}), en Parquet
+partitionné par \texttt{annee} et \texttt{mois}. Volume actuel : 4\,290 lignes pour une station, du
+2015-01-01 au 2026-09-29. Le contrat de données est décrit dans \texttt{contracts/silver.odcs.yaml}
+(validé par \texttt{datacontract lint}).
+
+\subsection{Contrôles qualité et quarantaine}
+Chaque ligne du Bronze reçoit un \texttt{qc\_flag} et la liste des contrôles déclenchés
+(\texttt{qc\_motifs}).
+
+\begin{tabular}{llll}
+\hline
+Contrôle & Règle & Flag & Traitement \\
+\hline
+Q1 & clé ou date illisible & INVALIDE & quarantaine \\
+Q2 & \texttt{tn} $>$ \texttt{tx} & INVALIDE & quarantaine \\
+Q3 & température hors de $[-50, 60]$ °C & INVALIDE & quarantaine \\
+Q4 & \texttt{rr} négatif & SUSPECT & \texttt{rr} vidé, ligne gardée \\
+Q5 & \texttt{tm} hors de $[\texttt{tn}, \texttt{tx}]$ & SUSPECT & ligne gardée \\
+Q6 & \texttt{tm} absent, moins de 24 observations, extrêmes partiels, jour absent & SUSPECT & ligne gardée \\
+\hline
+\end{tabular}
+
+Les lignes INVALIDE vont dans \texttt{data/silver/quarantaine/} telles que reçues, avec leurs
+motifs, pour analyse. Le jour concerné apparaît dans le Silver comme une ligne vide
+(\texttt{donnee\_manquante} vrai, flag SUSPECT, motif Q6). Sur les données actuelles : 4\,289 lignes OK,
+1 ligne SUSPECT (jour du 2026-09-29, 3 observations seulement), aucune quarantaine.
+
+\subsection{Réconciliation par batch}
+Chaque ligne du Bronze a un seul devenir : gardée dans le Silver, doublon, ou quarantaine.
+Pour chaque batch, on vérifie
+\[
+\text{lignes déclarées par l'API} = \text{Silver} + \text{doublons} + \text{quarantaine},
+\]
+et les fichiers illisibles (JSON invalide ou sans mesures) sont comptés à part. Un batch est
+\texttt{OK}, \texttt{ECART} (la somme ne tombe pas juste) ou \texttt{ILLISIBLE}. Les compteurs sont
+écrits dans \texttt{data/silver/bilan\_batch/} et affichés à la fin de chaque exécution.
+Sur les 12 batchs actuels, l'écart est nul.
+
+\subsection{Traitement incrémental}
+Le script mémorise le SHA-256 de chaque fichier Bronze traité
+(\texttt{data/silver/\_etat/fichiers\_traites.json}). À chaque exécution :
+\begin{enumerate}
+  \item les fichiers nouveaux ou modifiés sont détectés par leur empreinte ;
+  \item on en déduit les mois touchés, plus les mois que le calendrier gagne s'il s'allonge ;
+  \item seuls ces mois sont recalculés (dédoublonnage, contrôles, calendrier) ;
+  \item l'écriture utilise \texttt{partitionOverwriteMode=dynamic} : les autres partitions ne sont pas touchées ;
+  \item l'état est enregistré en dernier.
+\end{enumerate}
+Une correction historique reçue plus tard recalcule donc uniquement ses mois. Relancer l'exécution
+sans nouveau fichier ne fait rien, et réingérer un même contenu ne crée aucun doublon.
+
+\subsection{Tests de reprise}
+\texttt{tests/test\_silver.py} vérifie :
+\begin{itemize}
+  \item une correction de mars 2018 ne réécrit que la partition \texttt{annee=2018/mois=3}, et le résultat est identique à une reconstruction complète ;
+  \item une panne après l'écriture et avant l'enregistrement de l'état est rattrapée au run suivant, sans doublon ;
+  \item la réingestion d'un même contenu laisse le nombre de lignes inchangé ;
+  \item les contrôles Q1 à Q6 et la réconciliation (batch OK, ECART, ILLISIBLE).
+\end{itemize}
+
+\subsection{Choix du format de table}
+Parquet partitionné a été retenu plutôt qu'Iceberg ou Delta : volume inférieur à 1 Mo, un seul
+écrivain, aucune dépendance supplémentaire. L'absence de transactions est compensée par l'écriture
+idempotente et l'état enregistré en dernier. Le détail et les conditions d'un changement sont dans
+\texttt{docs/adr/ADR-002-table-format-silver.md}.

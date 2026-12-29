@@ -1,0 +1,351 @@
+apiVersion: v3.0.2
+kind: DataContract
+id: weather-short-term-forecast-silver-journaliere
+name: Silver journalier - observations météo par station
+version: 1.0.0
+status: active
+domain: meteo
+dataProduct: weather-short-term-forecast
+tenant: architecture-big-data
+description:
+  purpose: >-
+    Table propre et contrôlée des observations météo journalières : une ligne par station et par jour.
+    Elle alimente la couche Gold et le modèle de prévision de température à court terme.
+  limitations: >-
+    Les jours invalides sont écartés vers la quarantaine et remplacés par une ligne vide (donnee_manquante = true).
+    Les valeurs SUSPECT sont conservées et doivent être filtrées par le consommateur selon son besoin.
+  usage: >-
+    Lecture seule. Filtrer sur qc_flag = 'OK' pour un entraînement strict, ou exclure les lignes
+    donnee_manquante = true. Source des données : Météo-France / Infoclimat, Licence Ouverte (Etalab) 2.0.
+tags:
+  - silver
+  - meteo
+  - parquet
+  - medallion
+authoritativeDefinitions:
+  - type: businessDefinition
+    url: docs/dictionnaire_donnees.md
+servers:
+  - server: local
+    type: local
+    environment: dev
+    format: parquet
+    path: data/silver/journaliere/*/*/*.parquet
+    description: Table partitionnée par annee et mois, écrite par src/transformation/silver.py
+schema:
+  - name: journaliere
+    physicalName: data/silver/journaliere
+    physicalType: parquet
+    description: Une ligne par station et par jour, calendrier complet entre le premier et le dernier jour de chaque station.
+    quality:
+      - type: sql
+        name: cle_unique
+        description: Aucun doublon sur (ic_id, date).
+        dimension: uniqueness
+        query: SELECT COUNT(*) - COUNT(DISTINCT ic_id, date) FROM journaliere
+        mustBe: 0
+      - type: sql
+        name: qc_flag_jamais_invalide
+        description: Les lignes INVALIDE sont en quarantaine, jamais dans le Silver.
+        dimension: conformity
+        query: SELECT COUNT(*) FROM journaliere WHERE qc_flag = 'INVALIDE'
+        mustBe: 0
+      - type: sql
+        name: temperatures_coherentes
+        description: tn <= tm <= tx et températures dans [-50, 60] sur les lignes OK.
+        dimension: consistency
+        query: >-
+          SELECT COUNT(*) FROM journaliere WHERE qc_flag = 'OK'
+          AND (tn > tx OR tm < tn OR tm > tx OR tn < -50 OR tx > 60)
+        mustBe: 0
+    properties:
+      - name: ic_id
+        logicalType: string
+        physicalType: STRING
+        required: true
+        primaryKey: true
+        primaryKeyPosition: 1
+        description: Identifiant Infoclimat de la station.
+        classification: public
+        examples: ["07486"]
+      - name: mfid
+        logicalType: string
+        physicalType: STRING
+        description: Numéro Météo-France de la station.
+        classification: public
+        examples: ["38384001"]
+      - name: date
+        logicalType: date
+        physicalType: DATE
+        required: true
+        primaryKey: true
+        primaryKeyPosition: 2
+        description: Jour de la mesure.
+        examples: ["2015-01-01"]
+      - name: tn
+        logicalType: number
+        physicalType: DOUBLE
+        description: Température minimale du jour, en °C. Vide si le jour est absent ou suspect de valeur impossible.
+        logicalTypeOptions:
+          minimum: -50
+          maximum: 60
+        customProperties:
+          - property: unit
+            value: degC
+      - name: tx
+        logicalType: number
+        physicalType: DOUBLE
+        description: Température maximale du jour, en °C.
+        logicalTypeOptions:
+          minimum: -50
+          maximum: 60
+        customProperties:
+          - property: unit
+            value: degC
+      - name: tm
+        logicalType: number
+        physicalType: DOUBLE
+        description: Température moyenne du jour, en °C.
+        logicalTypeOptions:
+          minimum: -50
+          maximum: 60
+        customProperties:
+          - property: unit
+            value: degC
+      - name: tntxm
+        logicalType: number
+        physicalType: DOUBLE
+        description: Moyenne de tn et tx, en °C.
+        customProperties:
+          - property: unit
+            value: degC
+      - name: rr
+        logicalType: number
+        physicalType: DOUBLE
+        description: Cumul de précipitations du jour, en mm. Vidé si la valeur source est négative (contrôle Q4).
+        logicalTypeOptions:
+          minimum: 0
+        customProperties:
+          - property: unit
+            value: mm
+      - name: n_obs
+        logicalType: integer
+        physicalType: BIGINT
+        description: Nombre d'observations utilisées pour le jour (48 pour un jour complet).
+      - name: n_obs_rejetees
+        logicalType: integer
+        physicalType: BIGINT
+        description: Nombre d'observations écartées par le contrôle qualité de l'API.
+      - name: statut_extremes
+        logicalType: string
+        physicalType: STRING
+        description: Statut des extrêmes fourni par l'API.
+        examples: ["quotidien", "partiel"]
+      - name: donnee_manquante
+        logicalType: boolean
+        physicalType: BOOLEAN
+        required: true
+        description: Vrai quand tm est vide ce jour-là (jour absent du Bronze ou jour mis en quarantaine).
+      - name: qc_flag
+        logicalType: string
+        physicalType: STRING
+        required: true
+        description: Résultat des contrôles qualité. OK, SUSPECT (gardé mais à utiliser avec précaution) ou INVALIDE (quarantaine, jamais présent ici).
+        logicalTypeOptions:
+          pattern: ^(OK|SUSPECT)$
+      - name: qc_motifs
+        logicalType: array
+        physicalType: ARRAY<STRING>
+        required: true
+        description: Contrôles déclenchés parmi Q1 à Q6. Tableau vide quand qc_flag vaut OK.
+        items:
+          logicalType: string
+      - name: batch_id
+        logicalType: string
+        physicalType: STRING
+        description: Identifiant du batch Bronze d'origine. Vide pour les lignes ajoutées au calendrier.
+      - name: ingere_le
+        logicalType: string
+        physicalType: STRING
+        description: Date et heure UTC d'ingestion du fichier Bronze d'origine (AAAAMMJJTHHMMSSZ).
+      - name: fichier_source
+        logicalType: string
+        physicalType: STRING
+        description: Chemin du fichier Bronze d'où vient la ligne. Vide pour les lignes ajoutées au calendrier.
+      - name: annee
+        logicalType: integer
+        physicalType: INT
+        required: true
+        partitioned: true
+        partitionKeyPosition: 1
+        description: Année de la date (clé de partition).
+      - name: mois
+        logicalType: integer
+        physicalType: INT
+        required: true
+        partitioned: true
+        partitionKeyPosition: 2
+        description: Mois de la date, de 1 à 12 (clé de partition).
+        logicalTypeOptions:
+          minimum: 1
+          maximum: 12
+  - name: quarantaine
+    physicalName: data/silver/quarantaine
+    physicalType: parquet
+    description: Lignes INVALIDE écartées du Silver, conservées telles que reçues pour analyse et correction à la source.
+    properties:
+      - name: ic_id
+        logicalType: string
+        physicalType: STRING
+        description: Identifiant de la station (peut être vide pour Q1).
+      - name: mfid
+        logicalType: string
+        physicalType: STRING
+        description: Numéro Météo-France de la station.
+      - name: date_brute
+        logicalType: string
+        physicalType: STRING
+        description: Date telle que reçue, avant conversion.
+      - name: tn
+        logicalType: number
+        physicalType: DOUBLE
+        description: Température minimale reçue, en °C.
+      - name: tx
+        logicalType: number
+        physicalType: DOUBLE
+        description: Température maximale reçue, en °C.
+      - name: tm
+        logicalType: number
+        physicalType: DOUBLE
+        description: Température moyenne reçue, en °C.
+      - name: tntxm
+        logicalType: number
+        physicalType: DOUBLE
+        description: Moyenne de tn et tx reçue, en °C.
+      - name: rr
+        logicalType: number
+        physicalType: DOUBLE
+        description: Précipitations reçues, en mm.
+      - name: n_obs
+        logicalType: integer
+        physicalType: BIGINT
+        description: Nombre d'observations utilisées.
+      - name: n_obs_rejetees
+        logicalType: integer
+        physicalType: BIGINT
+        description: Nombre d'observations écartées par l'API.
+      - name: statut_extremes
+        logicalType: string
+        physicalType: STRING
+        description: Statut des extrêmes fourni par l'API.
+      - name: qc_motifs
+        logicalType: array
+        physicalType: ARRAY<STRING>
+        required: true
+        description: Contrôles déclenchés. Contient au moins Q1, Q2 ou Q3.
+        items:
+          logicalType: string
+      - name: batch_id
+        logicalType: string
+        physicalType: STRING
+        description: Identifiant du batch Bronze d'origine.
+      - name: ingere_le
+        logicalType: string
+        physicalType: STRING
+        description: Date et heure UTC d'ingestion du fichier Bronze.
+      - name: fichier_source
+        logicalType: string
+        physicalType: STRING
+        description: Chemin du fichier Bronze d'origine.
+      - name: annee
+        logicalType: integer
+        physicalType: INT
+        partitioned: true
+        partitionKeyPosition: 1
+        description: Année de la date, ou de la fenêtre d'appel si la date est illisible (0 si inconnue).
+      - name: mois
+        logicalType: integer
+        physicalType: INT
+        partitioned: true
+        partitionKeyPosition: 2
+        description: Mois de la date, ou de la fenêtre d'appel si la date est illisible (0 si inconnu).
+  - name: bilan_batch
+    physicalName: data/silver/bilan_batch
+    physicalType: parquet
+    description: >-
+      Compteurs de réconciliation par batch et par mois. Pour chaque batch, la somme de lignes_declarees
+      vaut la somme de lignes_silver, doublons et quarantaine.
+    quality:
+      - type: text
+        description: >-
+          Réconciliation : lignes_declarees = lignes_silver + doublons + quarantaine pour chaque batch,
+          sinon le batch est en statut ECART ou ILLISIBLE.
+    properties:
+      - name: batch_id
+        logicalType: string
+        physicalType: STRING
+        required: true
+        description: Identifiant du batch Bronze.
+      - name: lignes_lues
+        logicalType: integer
+        physicalType: BIGINT
+        description: Lignes lues dans le Bronze pour ce batch et ce mois.
+      - name: lignes_silver
+        logicalType: integer
+        physicalType: BIGINT
+        description: Lignes gardées dans le Silver (OK ou SUSPECT), hors lignes du calendrier.
+      - name: doublons
+        logicalType: integer
+        physicalType: BIGINT
+        description: Lignes remplacées par une ligne plus récente de la même station et du même jour.
+      - name: quarantaine
+        logicalType: integer
+        physicalType: BIGINT
+        description: Lignes INVALIDE envoyées en quarantaine.
+      - name: lignes_declarees
+        logicalType: integer
+        physicalType: BIGINT
+        description: Nombre de mesures annoncé par l'API (champ n), porté par la partition annee=0, mois=0.
+      - name: fichiers_illisibles
+        logicalType: integer
+        physicalType: BIGINT
+        description: Nombre de fichiers du batch illisibles (JSON invalide ou sans mesures), porté par la partition annee=0, mois=0.
+      - name: annee
+        logicalType: integer
+        physicalType: INT
+        partitioned: true
+        partitionKeyPosition: 1
+        description: Année (0 pour les compteurs de fichiers).
+      - name: mois
+        logicalType: integer
+        physicalType: INT
+        partitioned: true
+        partitionKeyPosition: 2
+        description: Mois (0 pour les compteurs de fichiers).
+slaProperties:
+  - property: frequency
+    value: 1
+    unit: d
+    description: Mise à jour après chaque nouveau batch Bronze (au plus une fois par jour).
+  - property: latency
+    value: 1
+    unit: h
+    element: journaliere.date
+    description: Le Silver est à jour moins d'une heure après l'arrivée d'un batch Bronze.
+  - property: retention
+    value: unlimited
+    description: Silver reconstructible à tout moment depuis le Bronze immuable.
+team:
+  - username: equipe-silver
+    name: Équipe Silver
+    role: owner
+    description: Responsable de la transformation Bronze vers Silver.
+support:
+  - channel: dépôt du projet
+    tool: other
+    url: docs/dictionnaire_donnees.md
+customProperties:
+  - property: upstreamContract
+    value: contracts/bronze.odcs.yaml
+  - property: controlesQualite
+    value: "Q1 clé ou date illisible (INVALIDE), Q2 tn > tx (INVALIDE), Q3 température hors de [-50, 60] (INVALIDE), Q4 rr négatif (SUSPECT), Q5 tm hors de [tn, tx] (SUSPECT), Q6 jour incomplet (SUSPECT)"

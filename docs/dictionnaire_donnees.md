@@ -70,15 +70,16 @@ Dans le fichier 2015, `tm` et `tntxm` ont la même valeur chaque jour.
 
 ## Couche Silver
 
-Le Silver est une table Parquet nettoyée, avec une ligne par station et par jour, reconstruite en entier à partir du Bronze à chaque exécution.
+Le Silver est une table Parquet contrôlée, avec une ligne par station et par jour, mise à jour de façon incrémentale à partir du Bronze.
 
 | Élément | Valeur |
 | --- | --- |
-| Emplacement | `data/silver/journaliere/` (dossier de fichiers Parquet) |
+| Emplacement | `data/silver/journaliere/annee=<AAAA>/mois=<M>/` (Parquet partitionné) |
 | Produit par | `src/transformation/silver.py` (PySpark) |
 | Grain | Une ligne par station et par jour |
 | Clé | `ic_id` + `date` |
-| Mode d'écriture | Remplacement complet à chaque exécution |
+| Mode d'écriture | Incrémental : seuls les mois touchés par de nouveaux fichiers Bronze sont réécrits (`partitionOverwriteMode=dynamic`). `--complet` reconstruit tout. |
+| Contrat | `contracts/silver.odcs.yaml` |
 | Volume actuel | 4 290 lignes, 1 station, du 2015-01-01 au 2026-09-29 |
 
 ### Colonnes
@@ -92,30 +93,57 @@ Le Silver est une table Parquet nettoyée, avec une ligne par station et par jou
 | `tx` | double | Température maximale du jour, en °C | Bronze |
 | `tm` | double | Température moyenne du jour, en °C | Bronze |
 | `tntxm` | double | Moyenne de `tn` et `tx`, en °C | Bronze |
-| `rr` | double | Cumul de précipitations du jour, en mm | Bronze |
+| `rr` | double | Cumul de précipitations du jour, en mm (vidé si négatif) | Bronze |
 | `n_obs` | long | Nombre d'observations utilisées pour le jour | Bronze |
 | `n_obs_rejetees` | long | Nombre d'observations écartées par le contrôle qualité de l'API | Bronze |
 | `statut_extremes` | string | Statut des extrêmes fourni par l'API | Bronze |
 | `donnee_manquante` | boolean | Vrai quand `tm` est vide ce jour-là | Calculée dans le Silver |
+| `qc_flag` | string | `OK` ou `SUSPECT` (`INVALIDE` va en quarantaine) | Contrôles Q1 à Q6 |
+| `qc_motifs` | array\<string\> | Contrôles déclenchés, vide si `OK` | Contrôles Q1 à Q6 |
+| `batch_id` | string | Batch Bronze d'origine (`meta_ingestion.batch_id`, sinon `ingere_le`) | Bronze |
 | `ingere_le` | string | Date et heure UTC d'ingestion du fichier d'origine | `meta_ingestion.ingere_le` du Bronze |
 | `fichier_source` | string | Chemin du fichier Bronze d'où vient la ligne | Ajoutée à la lecture du Bronze |
+| `annee`, `mois` | int | Clés de partition | Calculées depuis `date` |
 
-### Règles de nettoyage
+### Contrôles qualité
+
+| Contrôle | Règle | Flag | Traitement |
+| --- | --- | --- | --- |
+| Q1 | `ic_id` vide ou `date` illisible | INVALIDE | Quarantaine |
+| Q2 | `tn` supérieur à `tx` | INVALIDE | Quarantaine |
+| Q3 | Une température hors de [-50, 60] °C | INVALIDE | Quarantaine |
+| Q4 | `rr` négatif | SUSPECT | `rr` est vidé, la ligne est gardée |
+| Q5 | `tm` hors de l'intervalle [`tn`, `tx`] | SUSPECT | La ligne est gardée |
+| Q6 | `tm` absent, `n_obs` inférieur à 24, `statut_extremes` différent de `quotidien`, ou jour absent du Bronze | SUSPECT | La ligne est gardée (ou ajoutée vide) |
+
+Un jour en quarantaine apparaît dans le Silver comme une ligne vide (`donnee_manquante` vrai, `SUSPECT`, motif Q6) : le Silver garde toujours une ligne par station et par jour.
+
+### Autres règles de nettoyage
 
 | Cas | Traitement |
 | --- | --- |
-| Ligne sans `date` ou sans `ic_id` | La ligne est écartée |
-| Même station et même jour présents plusieurs fois | Seule la ligne dont `ingere_le` est le plus récent est gardée |
-| `tn` supérieur à `tx`, `tn` inférieur à -50 °C ou `tx` supérieur à 60 °C | `tn`, `tx`, `tm` et `tntxm` sont vidés, la ligne est gardée |
-| `rr` négatif | `rr` est vidé, la ligne est gardée |
-| Jour absent entre le premier et le dernier jour d'une station | Une ligne est ajoutée avec des mesures vides et `donnee_manquante` à vrai |
+| Même station et même jour présents plusieurs fois | Seule la ligne dont `ingere_le` est le plus récent est gardée, les autres sont comptées comme doublons |
+| Jour absent entre le premier et le dernier jour d'une station | Une ligne est ajoutée avec des mesures vides, `donnee_manquante` à vrai et le motif Q6 |
+
+### Quarantaine et bilan
+
+| Table | Emplacement | Contenu |
+| --- | --- | --- |
+| Quarantaine | `data/silver/quarantaine/` (partitionnée par `annee`, `mois`) | Lignes INVALIDE telles que reçues (`date_brute`), avec `qc_motifs`, `batch_id` et `fichier_source`. Une date illisible est rangée dans le mois de la fenêtre d'appel (`annee=0` si inconnue). |
+| Bilan par batch | `data/silver/bilan_batch/` | Compteurs par batch et par mois : lignes lues, Silver, doublons, quarantaine, plus les lignes déclarées par l'API et les fichiers illisibles (partition `annee=0`, `mois=0`). |
+
+Réconciliation : pour chaque batch, lignes déclarées par l'API = Silver + doublons + quarantaine. Statuts : `OK`, `ECART` (la somme ne tombe pas juste), `ILLISIBLE` (fichier JSON invalide ou sans mesures).
+
+### État de l'incrémental
+
+`data/silver/_etat/fichiers_traites.json` contient le SHA-256 de chaque fichier Bronze traité. Il est enregistré en dernier : après une panne, le run suivant refait les mêmes mois. Supprimer ce fichier force une reconstruction complète.
 
 ## Traçabilité
 
 Chaque ligne du Silver permet de remonter jusqu'à l'appel d'API qui l'a produite.
 
-1. Dans le Silver, la colonne `fichier_source` donne le chemin du fichier Bronze d'origine.
+1. Dans le Silver, la colonne `fichier_source` donne le chemin du fichier Bronze d'origine, et `batch_id` le batch.
 2. Dans ce fichier, `meta_ingestion` donne l'adresse appelée, les paramètres et la date d'ingestion.
 3. Avec ces paramètres, le même appel peut être relancé pour comparer la valeur avec la source.
 
-Les lignes ajoutées pour compléter le calendrier n'ont pas de fichier d'origine : leurs colonnes `fichier_source` et `ingere_le` sont vides.
+Les lignes ajoutées pour compléter le calendrier n'ont pas de fichier d'origine : leurs colonnes `fichier_source`, `batch_id` et `ingere_le` sont vides.
