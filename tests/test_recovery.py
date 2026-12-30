@@ -6,7 +6,7 @@ On prouve, sans appeler la vraie API (on la simule), les garanties du cours
 
   1. Idempotence : relancer l'ingestion ne crée aucun doublon ni appel inutile.
   2. Idempotence par checksum : contenu identique -> aucun nouveau fichier.
-  3. Écriture atomique : un .tmp laissé par une coupure est ignoré, jamais lu.
+  3. Coupure pendant l'écriture : rien n'est publié, la relance reprend proprement.
   4. Fichier corrompu : une année dont le JSON est illisible est retéléchargée.
 
 Usage :
@@ -41,7 +41,8 @@ def charger_bronze(tmp: Path, contenu_courant=None):
     spec = importlib.util.spec_from_file_location("bronze", RACINE / "src" / "ingestion" / "bronze.py")
     b = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(b)
-    b.RACINE = tmp  # pour que les chemins relatifs affichés restent valides
+    b.RACINE = tmp
+    b.DATA_DIR = tmp / "data"  # pour que les chemins relatifs affichés restent valides
     b.BRONZE_DIR = tmp / "data" / "bronze" / "v2_journaliere"
     b.LOG_BATCHS = tmp / "data" / "bronze" / "_meta" / "batchs.json"
     b.PAUSE_ENTRE_APPELS = 0
@@ -91,34 +92,52 @@ def test_checksum_annee_en_cours(tmp_path=None):
     assert len(_fichiers(b2, "BBB", 2026)) == 1, "un 2e fichier a ete cree malgre un contenu identique"
 
 
-def test_tmp_ignore(tmp_path=None):
-    """Un .tmp laissé par une coupure n'est jamais pris pour un batch valide."""
+def test_coupure_pendant_ecriture(tmp_path=None):
+    """Arrêt brutal entre l'écriture du .tmp et le renommage : aucun batch publié,
+    et la relance produit exactement un fichier valide."""
     tmp = tmp_path or Path("/tmp/rec3")
-    b = charger_bronze(tmp)
     sys.argv = ["bronze.py", "--stations", "CCC", "--debut", "2023", "--fin", "2023"]
-    b.main()
-    d = b.BRONZE_DIR / "station=CCC" / "annee=2023"
-    (d / "ingestion_coupure.tmp").write_text('{"incomplet')  # fichier a moitie ecrit
-    # deja_complet ne doit compter que les .json, pas les .tmp
-    assert b.deja_complet(d, 2023) is True
-    assert not list(d.glob("*.tmp")) or all(f.suffix == ".tmp" for f in d.glob("*.tmp"))
+
+    b = charger_bronze(tmp)
+
+    def ecriture_coupee(fichier, contenu):
+        fichier.with_suffix(".tmp").write_text('{"incomplet', encoding="utf-8")
+        raise KeyboardInterrupt  # le processus s'arrête ici, comme un kill
+
+    b.ecrire_atomique = ecriture_coupee
+    try:
+        b.main()
+        raise AssertionError("la coupure simulée n'a pas eu lieu")
+    except KeyboardInterrupt:
+        pass
+    assert _fichiers(b, "CCC", 2023) == [], "un fichier incomplet a été publié"
+
+    b2 = charger_bronze(tmp)  # relance
+    assert b2.main() == 0
+    fichiers = _fichiers(b2, "CCC", 2023)
+    assert len(fichiers) == 1
+    assert len(json.loads(fichiers[0].read_text(encoding="utf-8"))["reponse_api"]["mesures"]) == 365
 
 
 def test_fichier_corrompu_retelecharge(tmp_path=None):
-    """Une année figée dont le JSON est corrompu est détectée et retéléchargée."""
+    """Une année figée dont le JSON est corrompu est détectée ET réparée par la relance."""
     tmp = tmp_path or Path("/tmp/rec4")
-    b = charger_bronze(tmp)
     sys.argv = ["bronze.py", "--stations", "DDD", "--debut", "2023", "--fin", "2023"]
+    b = charger_bronze(tmp)
     b.main()
     d = b.BRONZE_DIR / "station=DDD" / "annee=2023"
     _fichiers(b, "DDD", 2023)[-1].write_text("{ json casse")  # on corrompt le fichier
-    assert b.deja_complet(d, 2023) is False  # doit vouloir retelecharger
+    assert b.deja_complet(d, 2023) is False
+
+    b2 = charger_bronze(tmp)  # relance
+    assert b2.main() == 0
+    assert b2.deja_complet(d, 2023) is True, "le fichier corrompu n'a pas été réparé"
 
 
 def main():
     import tempfile
     tests = [test_idempotence_pas_de_doublon, test_checksum_annee_en_cours,
-             test_tmp_ignore, test_fichier_corrompu_retelecharge]
+             test_coupure_pendant_ecriture, test_fichier_corrompu_retelecharge]
     for t in tests:
         with tempfile.TemporaryDirectory() as d:
             t(Path(d))
