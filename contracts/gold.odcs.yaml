@@ -1,0 +1,340 @@
+apiVersion: v3.0.2
+kind: DataContract
+id: weather-short-term-forecast-gold-jeu-apprentissage
+name: Gold - jeu d'apprentissage pour la prévision de température
+version: 1.0.0
+status: active
+domain: meteo
+dataProduct: weather-short-term-forecast
+tenant: architecture-big-data
+description:
+  purpose: >-
+    Jeu d'apprentissage prêt pour le modèle de prévision de la température moyenne journalière (tm)
+    à J+1, J+3 et J+7 : une ligne par station et par jour J, avec les variables d'entrée connues au jour J,
+    les cibles, les références à battre (persistance et normale saisonnière) et la période (split).
+  limitations: >-
+    Les variables d'entrée n'utilisent que le jour J et les jours précédents. La normale saisonnière est
+    calculée uniquement sur la période d'entraînement (2015-2023). Les lignes dont une variable, une cible
+    ou une référence est vide sont retirées, ainsi que les 7 derniers jours de chaque période (leur cible
+    J+7 tomberait dans la période suivante). Les jours incomplets du Silver (jour_complet = false) sont
+    traités comme des jours sans mesure.
+  usage: >-
+    Lecture seule. Entraîner sur split = 'train', régler sur split = 'validation'. Les périodes 'test' et
+    'test_2026' sont réservées à l'évaluation finale. Source des données : Météo-France / Infoclimat,
+    Licence Ouverte (Etalab) 2.0.
+tags:
+  - gold
+  - meteo
+  - parquet
+  - medallion
+  - machine-learning
+authoritativeDefinitions:
+  - type: businessDefinition
+    url: docs/dictionnaire_donnees.md
+servers:
+  - server: local
+    type: local
+    environment: dev
+    format: parquet
+    path: data/gold/jeu_apprentissage/*.parquet
+    description: Table écrite par src/transformation/gold.py à partir du Silver journalier.
+schema:
+  - name: jeu_apprentissage
+    physicalName: data/gold/jeu_apprentissage
+    physicalType: parquet
+    description: Une ligne par station et par jour J exploitable pour l'apprentissage ou l'évaluation.
+    quality:
+      - type: sql
+        name: cle_unique
+        description: Aucun doublon sur (station, date).
+        dimension: uniqueness
+        query: SELECT COUNT(*) - COUNT(DISTINCT station, date) FROM jeu_apprentissage
+        mustBe: 0
+      - type: sql
+        name: aucune_valeur_vide
+        description: Aucune variable, cible ou référence vide.
+        dimension: completeness
+        query: >-
+          SELECT COUNT(*) FROM jeu_apprentissage WHERE tm IS NULL OR tn IS NULL OR tx IS NULL OR rr IS NULL
+          OR tm_j_moins_1 IS NULL OR tm_j_moins_2 IS NULL OR tm_j_moins_3 IS NULL OR tm_j_moins_7 IS NULL
+          OR tm_moy_3j IS NULL OR tm_moy_7j IS NULL OR jour_sin IS NULL OR jour_cos IS NULL
+          OR ecart_normale IS NULL OR amplitude IS NULL OR rr_3j IS NULL
+          OR cible_tm_j1 IS NULL OR cible_tm_j3 IS NULL OR cible_tm_j7 IS NULL
+          OR ref_persistance IS NULL OR ref_normale_j1 IS NULL OR ref_normale_j3 IS NULL OR ref_normale_j7 IS NULL
+        mustBe: 0
+      - type: sql
+        name: split_coherent_avec_annee
+        description: >-
+          Chaque ligne est dans la période de son année : train 2015-2023, validation 2024, test 2025,
+          test_2026 2026.
+        dimension: consistency
+        query: >-
+          SELECT COUNT(*) FROM jeu_apprentissage WHERE NOT (
+          (split = 'train' AND year(date) BETWEEN 2015 AND 2023)
+          OR (split = 'validation' AND year(date) = 2024)
+          OR (split = 'test' AND year(date) = 2025)
+          OR (split = 'test_2026' AND year(date) = 2026))
+        mustBe: 0
+      - type: sql
+        name: pas_de_fuite_entre_periodes
+        description: >-
+          Les 7 derniers jours de chaque année sont absents : la cible J+7 reste dans la même période
+          que le jour J.
+        dimension: consistency
+        query: >-
+          SELECT COUNT(*) FROM jeu_apprentissage
+          WHERE month(date) = 12 AND day(date) > 24
+        mustBe: 0
+      - type: sql
+        name: persistance_egale_tm
+        description: La référence persistance est la tm du jour J.
+        dimension: accuracy
+        query: SELECT COUNT(*) FROM jeu_apprentissage WHERE ref_persistance <> tm
+        mustBe: 0
+    properties:
+      - name: station
+        logicalType: string
+        physicalType: STRING
+        required: true
+        primaryKey: true
+        primaryKeyPosition: 1
+        description: Identifiant Infoclimat de la station, repris tel quel du Silver.
+        classification: public
+        examples: ["07486"]
+      - name: date
+        logicalType: date
+        physicalType: DATE
+        required: true
+        primaryKey: true
+        primaryKeyPosition: 2
+        description: Jour J, celui où la prévision est faite.
+        examples: ["2024-03-10"]
+      - name: split
+        logicalType: string
+        physicalType: STRING
+        required: true
+        description: >-
+          Période chronologique de la ligne, selon l'année du jour J : train (2015-2023), validation (2024),
+          test (2025, verrouillé) ou test_2026 (second jeu de test).
+        examples: ["train"]
+        quality:
+          - type: sql
+            name: split_valeurs_autorisees
+            description: Seules les valeurs train, validation, test et test_2026 sont autorisées.
+            dimension: conformity
+            query: >-
+              SELECT COUNT(*) FROM jeu_apprentissage
+              WHERE split NOT IN ('train', 'validation', 'test', 'test_2026')
+            mustBe: 0
+      - name: tm
+        logicalType: number
+        physicalType: DOUBLE
+        required: true
+        description: Variable d'entrée. Température moyenne du jour J, en °C.
+        customProperties:
+          - property: unit
+            value: degC
+      - name: tn
+        logicalType: number
+        physicalType: DOUBLE
+        required: true
+        description: Variable d'entrée. Température minimale du jour J, en °C.
+        customProperties:
+          - property: unit
+            value: degC
+      - name: tx
+        logicalType: number
+        physicalType: DOUBLE
+        required: true
+        description: Variable d'entrée. Température maximale du jour J, en °C.
+        customProperties:
+          - property: unit
+            value: degC
+      - name: rr
+        logicalType: number
+        physicalType: DOUBLE
+        required: true
+        description: Variable d'entrée. Cumul de précipitations du jour J, en mm.
+        logicalTypeOptions:
+          minimum: 0
+          maximum: 400
+        customProperties:
+          - property: unit
+            value: mm
+      - name: tm_j_moins_1
+        logicalType: number
+        physicalType: DOUBLE
+        required: true
+        description: Variable d'entrée. tm de la veille (J-1), en °C.
+        customProperties:
+          - property: unit
+            value: degC
+      - name: tm_j_moins_2
+        logicalType: number
+        physicalType: DOUBLE
+        required: true
+        description: Variable d'entrée. tm de J-2, en °C.
+        customProperties:
+          - property: unit
+            value: degC
+      - name: tm_j_moins_3
+        logicalType: number
+        physicalType: DOUBLE
+        required: true
+        description: Variable d'entrée. tm de J-3, en °C.
+        customProperties:
+          - property: unit
+            value: degC
+      - name: tm_j_moins_7
+        logicalType: number
+        physicalType: DOUBLE
+        required: true
+        description: Variable d'entrée. tm de J-7, en °C.
+        customProperties:
+          - property: unit
+            value: degC
+      - name: tm_moy_3j
+        logicalType: number
+        physicalType: DOUBLE
+        required: true
+        description: Variable d'entrée. Moyenne de tm sur J-2, J-1 et J (les 3 jours doivent être renseignés), en °C.
+        customProperties:
+          - property: unit
+            value: degC
+      - name: tm_moy_7j
+        logicalType: number
+        physicalType: DOUBLE
+        required: true
+        description: Variable d'entrée. Moyenne de tm de J-6 à J (les 7 jours doivent être renseignés), en °C.
+        customProperties:
+          - property: unit
+            value: degC
+      - name: jour_sin
+        logicalType: number
+        physicalType: DOUBLE
+        required: true
+        description: Variable d'entrée. Sinus du jour de l'année (position dans l'année, cyclique).
+        logicalTypeOptions:
+          minimum: -1
+          maximum: 1
+      - name: jour_cos
+        logicalType: number
+        physicalType: DOUBLE
+        required: true
+        description: Variable d'entrée. Cosinus du jour de l'année (position dans l'année, cyclique).
+        logicalTypeOptions:
+          minimum: -1
+          maximum: 1
+      - name: ecart_normale
+        logicalType: number
+        physicalType: DOUBLE
+        required: true
+        description: Variable d'entrée. Écart entre tm du jour J et la normale saisonnière de ce jour, en °C.
+        customProperties:
+          - property: unit
+            value: degC
+      - name: amplitude
+        logicalType: number
+        physicalType: DOUBLE
+        required: true
+        description: Variable d'entrée. Amplitude thermique du jour J (tx - tn), en °C.
+        logicalTypeOptions:
+          minimum: 0
+        customProperties:
+          - property: unit
+            value: degC
+      - name: rr_3j
+        logicalType: number
+        physicalType: DOUBLE
+        required: true
+        description: Variable d'entrée. Cumul de précipitations sur J-2, J-1 et J (les 3 jours doivent être renseignés), en mm.
+        logicalTypeOptions:
+          minimum: 0
+        customProperties:
+          - property: unit
+            value: mm
+      - name: cible_tm_j1
+        logicalType: number
+        physicalType: DOUBLE
+        required: true
+        description: Cible. tm observée à J+1, en °C.
+        customProperties:
+          - property: unit
+            value: degC
+      - name: cible_tm_j3
+        logicalType: number
+        physicalType: DOUBLE
+        required: true
+        description: Cible. tm observée à J+3, en °C.
+        customProperties:
+          - property: unit
+            value: degC
+      - name: cible_tm_j7
+        logicalType: number
+        physicalType: DOUBLE
+        required: true
+        description: Cible. tm observée à J+7, en °C.
+        customProperties:
+          - property: unit
+            value: degC
+      - name: ref_persistance
+        logicalType: number
+        physicalType: DOUBLE
+        required: true
+        description: Référence. Prévision par persistance (la valeur future est égale à tm du jour J), en °C.
+        customProperties:
+          - property: unit
+            value: degC
+      - name: ref_normale_j1
+        logicalType: number
+        physicalType: DOUBLE
+        required: true
+        description: Référence. Normale saisonnière (moyenne de tm sur 2015-2023) du jour J+1, en °C.
+        customProperties:
+          - property: unit
+            value: degC
+      - name: ref_normale_j3
+        logicalType: number
+        physicalType: DOUBLE
+        required: true
+        description: Référence. Normale saisonnière (moyenne de tm sur 2015-2023) du jour J+3, en °C.
+        customProperties:
+          - property: unit
+            value: degC
+      - name: ref_normale_j7
+        logicalType: number
+        physicalType: DOUBLE
+        required: true
+        description: Référence. Normale saisonnière (moyenne de tm sur 2015-2023) du jour J+7, en °C.
+        customProperties:
+          - property: unit
+            value: degC
+      - name: genere_le
+        logicalType: date
+        physicalType: TIMESTAMP
+        required: true
+        description: Date et heure de génération de la table Gold (traçabilité).
+slaProperties:
+  - property: frequency
+    value: 1
+    unit: d
+    description: Mise à jour après chaque mise à jour du Silver (au plus une fois par jour).
+  - property: retention
+    value: unlimited
+    description: Gold reconstructible à tout moment depuis le Silver.
+team:
+  - username: equipe-gold
+    name: Équipe Gold
+    role: owner
+    description: Responsable de la transformation Silver vers Gold.
+support:
+  - channel: dépôt du projet
+    tool: other
+    url: docs/dictionnaire_donnees.md
+customProperties:
+  - property: upstreamContract
+    value: contracts/silver.odcs.yaml
+  - property: horizons
+    value: "J+1, J+3, J+7"
+  - property: decoupageChronologique
+    value: "train 2015-2023, validation 2024, test 2025 (verrouillé), test_2026 2026"

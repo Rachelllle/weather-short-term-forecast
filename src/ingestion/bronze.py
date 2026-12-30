@@ -44,6 +44,16 @@ PAUSE_ENTRE_APPELS = 1.0
 NB_ESSAIS = 3
 DELAI_TIMEOUT = 30
 JOUR_CONSOLIDATION = (1, 15)
+# Stations ingérées par défaut : 07486 et ses voisines
+# (Isère, Rhône, Savoie, Haute-Savoie). Même liste pour toute l'équipe.
+STATIONS = [
+    "07469", "07480", "07486", "07577",
+    "MF38021001", "MF38034001", "MF38153001", "MF38162001", "MF38207001",
+    "MF38285001", "MF38299001", "MF38342001", "MF38504001", "MF38527001",
+    "MF69141001", "MF69204002", "MF69258001",
+    "MF73040005", "MF73206001",
+    "MF74173001", "MF74256001", "MF74258002",
+]
 EN_TETES = {"User-Agent": "ESGI-M2-IABD-projet-architecture-cloud (ingestion Bronze)"}
 
 
@@ -215,7 +225,7 @@ def ingerer_annee(station: str, annee: int, log: dict) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Ingestion Bronze")
-    parser.add_argument("--stations", nargs="+", default=["07486"])
+    parser.add_argument("--stations", nargs="+", default=STATIONS)
     parser.add_argument("--debut", type=int, default=2015)
     parser.add_argument("--fin", type=int, default=maintenant_utc().year)
     args = parser.parse_args()
