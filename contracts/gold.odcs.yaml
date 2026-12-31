@@ -17,7 +17,9 @@ description:
     calculée uniquement sur la période d'entraînement (2015-2023). Les lignes dont une variable, une cible
     ou une référence est vide sont retirées, ainsi que les 7 derniers jours de chaque période (leur cible
     J+7 tomberait dans la période suivante). Les jours incomplets du Silver (jour_complet = false) sont
-    traités comme des jours sans mesure.
+    traités comme des jours sans mesure. Les voisines d'une station sont ses 3 stations les plus proches
+    à moins de 50 km parmi celles du Silver : une station sans voisine, ou un jour où aucune voisine n'a de
+    valeur, n'est pas dans le Gold.
   usage: >-
     Lecture seule. Entraîner sur split = 'train', régler sur split = 'validation'. Les périodes 'test' et
     'test_2026' sont réservées à l'évaluation finale. Source des données : Météo-France / Infoclimat,
@@ -36,8 +38,10 @@ servers:
     type: local
     environment: dev
     format: parquet
-    path: data/gold/jeu_apprentissage/*.parquet
-    description: Table écrite par src/transformation/gold.py à partir du Silver journalier.
+    path: data/gold/jeu_apprentissage/*/*/*.parquet
+    description: >-
+      Table partitionnée par annee et mois, écrite par src/gold/gold.py à partir du Silver journalier.
+      Mise à jour incrémentale : seuls les mois touchés par une modification du Silver sont réécrits.
 schema:
   - name: jeu_apprentissage
     physicalName: data/gold/jeu_apprentissage
@@ -59,6 +63,7 @@ schema:
           OR tm_j_moins_1 IS NULL OR tm_j_moins_2 IS NULL OR tm_j_moins_3 IS NULL OR tm_j_moins_7 IS NULL
           OR tm_moy_3j IS NULL OR tm_moy_7j IS NULL OR jour_sin IS NULL OR jour_cos IS NULL
           OR ecart_normale IS NULL OR amplitude IS NULL OR rr_3j IS NULL
+          OR tm_voisines_moy IS NULL OR nb_voisines_dispo IS NULL
           OR cible_tm_j1 IS NULL OR cible_tm_j3 IS NULL OR cible_tm_j7 IS NULL
           OR ref_persistance IS NULL OR ref_normale_j1 IS NULL OR ref_normale_j3 IS NULL OR ref_normale_j7 IS NULL
         mustBe: 0
@@ -253,6 +258,24 @@ schema:
         customProperties:
           - property: unit
             value: mm
+      - name: tm_voisines_moy
+        logicalType: number
+        physicalType: DOUBLE
+        required: true
+        description: >-
+          Variable d'entrée. Moyenne de la tm du jour J des voisines disponibles (3 plus proches à moins de 50 km),
+          pondérée par l'inverse de la distance, en °C.
+        customProperties:
+          - property: unit
+            value: degC
+      - name: nb_voisines_dispo
+        logicalType: integer
+        physicalType: BIGINT
+        required: true
+        description: Variable d'entrée. Nombre de voisines ayant une tm le jour J (1 à 3).
+        logicalTypeOptions:
+          minimum: 1
+          maximum: 3
       - name: cible_tm_j1
         logicalType: number
         physicalType: DOUBLE
@@ -313,12 +336,30 @@ schema:
         logicalType: date
         physicalType: TIMESTAMP
         required: true
-        description: Date et heure de génération de la table Gold (traçabilité).
+        description: >-
+          Date et heure de génération de la ligne (traçabilité). Seule colonne qui diffère entre deux
+          générations des mêmes données.
+      - name: annee
+        logicalType: integer
+        physicalType: INT
+        required: true
+        partitioned: true
+        partitionKeyPosition: 1
+        description: Année du jour J (partition).
+      - name: mois
+        logicalType: integer
+        physicalType: INT
+        required: true
+        partitioned: true
+        partitionKeyPosition: 2
+        description: Mois du jour J (partition).
 slaProperties:
   - property: frequency
     value: 1
     unit: d
-    description: Mise à jour après chaque mise à jour du Silver (au plus une fois par jour).
+    description: >-
+      Mise à jour après chaque mise à jour du Silver (au plus une fois par jour). Incrémentale : mois
+      modifiés et mois voisins ; recalcul complet si un mois de 2015-2023 change (normale saisonnière).
   - property: retention
     value: unlimited
     description: Gold reconstructible à tout moment depuis le Silver.

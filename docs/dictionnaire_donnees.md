@@ -96,7 +96,7 @@ Le Silver est une table Parquet contrôlée, avec une ligne par station et par j
 | `n_obs` | long | Nombre d'observations utilisées pour le jour | Bronze |
 | `n_obs_rejetees` | long | Nombre d'observations écartées par le contrôle qualité de l'API | Bronze |
 | `jour_present` | boolean | Vrai si le jour existe dans le Bronze (même en quarantaine) | Calculée dans le Silver |
-| `jour_complet` | boolean | Vrai si `n_obs` est au moins 40 (lu par le Gold) | Calculée dans le Silver |
+| `jour_complet` | boolean | Vrai si `n_obs` atteint les 5/6 des observations habituelles de la station (40 sur 48, 20 sur 24) (lu par le Gold) | Calculée dans le Silver |
 | `temperatures_invalides` | boolean | Vrai si les températures du jour sont en quarantaine (Q2 ou Q3) | Calculée dans le Silver |
 | `pluie_invalide` | boolean | Vrai si `rr` a été vidé (Q4) | Calculée dans le Silver |
 | `qc_flag` | string | `OK` ou `SUSPECT` (`INVALIDE` va en quarantaine) | Contrôles Q1 à Q6 |
@@ -117,7 +117,7 @@ Le Silver est une table Parquet contrôlée, avec une ligne par station et par j
 | Q3 | `tn`, `tx` ou `tm` hors de [-40, 50] °C | INVALIDE | Quarantaine |
 | Q4 | `rr` négatif ou supérieur à 400 mm | SUSPECT | `rr` est vidé, la ligne est gardée |
 | Q5 | `tm` hors de l'intervalle [`tn`, `tx`] | SUSPECT | La ligne est gardée |
-| Q6 | `tm` absent, `n_obs` inférieur à 40, ou jour absent du Bronze | SUSPECT | La ligne est gardée (ou ajoutée vide) |
+| Q6 | `tm` absent, `n_obs` inférieur aux 5/6 des observations habituelles de la station (40 sur 48, 20 sur 24), ou jour absent du Bronze | SUSPECT | La ligne est gardée (ou ajoutée vide) |
 
 Un jour en quarantaine apparaît dans le Silver comme une ligne sans valeur (`jour_present` vrai, `temperatures_invalides` vrai pour Q2 et Q3, `SUSPECT`) : le Silver garde toujours une ligne par station et par jour.
 

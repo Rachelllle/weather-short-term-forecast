@@ -11,8 +11,9 @@ Contrôles qualité (qc_motifs) :
   Q3 température hors de [-40, 50] °C               -> INVALIDE
   Q4 rr négatif ou supérieur à 400 mm (rr est vidé) -> SUSPECT
   Q5 tm hors de l'intervalle [tn, tx]               -> SUSPECT
-  Q6 jour incomplet : tm absent, moins de 40 observations
-     ou jour absent du Bronze                       -> SUSPECT
+  Q6 jour incomplet : tm absent, moins des 5/6 des observations
+     habituelles de la station (40 sur 48, 20 sur 24)
+               ou jour absent du Bronze                       -> SUSPECT
 
 Colonnes lues par le Gold : station, date, tn, tx, tm, rr, jour_complet.
 Un jour en quarantaine reste dans le Silver comme ligne vide (jour_present vrai,
@@ -38,7 +39,9 @@ RACINE = Path(__file__).resolve().parents[2]
 TEMPERATURES = ["tn", "tx", "tm"]  # tntxm est identique à tm : absent du Silver
 TEMP_MIN, TEMP_MAX = -40.0, 50.0
 PLUIE_MAX = 400.0
-N_OBS_MIN = 40  # une journée complète compte 48 observations (une toutes les 30 minutes)
+# Un jour est complet s'il a au moins les 5/6 des observations habituelles de sa station :
+# 40 sur 48 (une toutes les 30 minutes) ou 20 sur 24 (une par heure)
+PART_OBS_MIN = (5, 6)
 MOTIF_FICHIER = "ingestion_*.json"
 
 # Schéma attendu des fichiers Bronze ; _corrupt_record récupère les fichiers illisibles
@@ -155,8 +158,24 @@ def preparer(mesures: DataFrame) -> DataFrame:
     )
 
 
-def classer(df: DataFrame) -> DataFrame:
+def obs_attendues(mesures: DataFrame) -> DataFrame:
+    """Nombre habituel d'observations par jour de chaque station : médiane de n_obs (48 ou 24 selon la station)."""
+    return (
+        mesures.filter(F.col("station").isNotNull() & F.col("n_obs").isNotNull())
+        .groupBy("station")
+        .agg(F.percentile_approx("n_obs", 0.5).alias("n_obs_attendu"))
+    )
+
+
+def seuil_obs() -> F.Column:
+    """Nombre minimal d'observations d'un jour complet, à partir de n_obs_attendu."""
+    numerateur, denominateur = PART_OBS_MIN
+    return F.col("n_obs_attendu") * numerateur / denominateur
+
+
+def classer(df: DataFrame, attendues: DataFrame) -> DataFrame:
     """Ajoute devenir, qc_flag et qc_motifs à des mesures préparées (voir preparer)."""
+    df = df.join(F.broadcast(attendues), "station", "left")
     cle_ko = F.col("date").isNull() | F.col("station").isNull() | (F.trim("station") == "")
 
     # Doublons : on garde la ligne ingérée le plus récemment
@@ -180,8 +199,7 @@ def classer(df: DataFrame) -> DataFrame:
         "Q3": faux_si_nul(hors_plage),
         "Q4": faux_si_nul((F.col("rr") < 0) | (F.col("rr") > PLUIE_MAX)),
         "Q5": faux_si_nul((F.col("tm") < F.col("tn")) | (F.col("tm") > F.col("tx"))),
-        "Q6": F.col("tm").isNull() | faux_si_nul(F.col("n_obs") < N_OBS_MIN),
-    }
+        "Q6": F.col("tm").isNull() | faux_si_nul(F.col("n_obs") < seuil_obs()),    }
     motifs = F.array_compact(F.array(*[F.when(c, F.lit(q)) for q, c in controles.items()]))
     invalide = controles["Q1"] | controles["Q2"] | controles["Q3"]
     return (
@@ -228,8 +246,7 @@ def completer_calendrier(
         .withColumn("annee", F.year("date"))
         .withColumn("mois", F.month("date"))
         .withColumn("jour_present", F.col("fichier_source").isNotNull() | F.col("motifs_quarantaine").isNotNull())
-        .withColumn("jour_complet", F.coalesce(F.col("n_obs") >= N_OBS_MIN, F.lit(False)))
-        .withColumn("temperatures_invalides", q2_q3)
+        .withColumn("jour_complet", F.coalesce(F.col("n_obs") >= seuil_obs(), F.lit(False)))        .withColumn("temperatures_invalides", q2_q3)
         .withColumn("pluie_invalide", F.coalesce("pluie_invalide", F.lit(False)))
         .withColumn("qc_flag", F.coalesce("qc_flag", F.lit("SUSPECT")))
         .withColumn(
@@ -387,9 +404,11 @@ def executer(spark: SparkSession, bronze: Path, silver: Path, complet: bool = Fa
 
     # Tout le Bronze est relu : le dédoublonnage d'un mois a besoin de toutes ses lignes
     fichiers, mesures = lire_bronze(spark, chemins(presents))
+    mesures = preparer(mesures)
+    # Calculé sur tout le Bronze : le seuil d'une station ne dépend pas des mois recalculés
+    attendues = obs_attendues(mesures)
     cibles_df = spark.createDataFrame(sorted(cibles), "annee INT, mois INT")
-    classes = classer(preparer(mesures).join(F.broadcast(cibles_df), ["annee", "mois"], "left_semi")).cache()
-
+    classes = classer(mesures.join(F.broadcast(cibles_df), ["annee", "mois"], "left_semi"), attendues).cache()
     gardees = classes.filter("devenir = 'silver'")
     ecartees = classes.filter("devenir = 'quarantaine'")
     ecrire(completer_calendrier(spark, gardees, ecartees, bornes, cibles), table, ["station", "date"], complet)

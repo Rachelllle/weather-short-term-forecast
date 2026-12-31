@@ -1,0 +1,118 @@
+== Physical Plan ==
+AdaptiveSparkPlan (22)
++- Project (21)
+   +- Filter (20)
+      +- Window (19)
+         +- WindowGroupLimit (18)
+            +- Sort (17)
+               +- Exchange (16)
+                  +- WindowGroupLimit (15)
+                     +- Sort (14)
+                        +- Project (13)
+                           +- BroadcastNestedLoopJoin Cross BuildRight (12)
+                              :- Exchange (7)
+                              :  +- Filter (6)
+                              :     +- InMemoryTableScan (1)
+                              :           +- InMemoryRelation (2)
+                              :                 +- * Project (5)
+                              :                    +- * Filter (4)
+                              :                       +- Scan csv  (3)
+                              +- BroadcastExchange (11)
+                                 +- Filter (10)
+                                    +- InMemoryTableScan (8)
+                                          +- InMemoryRelation (9)
+                                                +- * Project (5)
+                                                   +- * Filter (4)
+                                                      +- Scan csv  (3)
+
+
+(1) InMemoryTableScan
+Output [3]: [station#5733, lat#5835, lon#5836]
+Arguments: [station#5733, lat#5835, lon#5836], [isnotnull(station#5733)]
+
+(2) InMemoryRelation
+Arguments: [station#5733, lat#5835, lon#5836], StorageLevel(disk, memory, deserialized, 1 replicas)
+
+(3) Scan csv 
+Output [3]: [mfid#5728, latitude#5730, longitude#5731]
+Batched: false
+Location: InMemoryFileIndex [file:/C:/Users/nadia/Downloads/weather-short-term-forecast/referentiel/postes_france.csv]
+PushedFilters: [IsNotNull(latitude), IsNotNull(longitude)]
+ReadSchema: struct<mfid:string,latitude:double,longitude:double>
+
+(4) Filter [codegen id : 1]
+Input [3]: [mfid#5728, latitude#5730, longitude#5731]
+Condition : (isnotnull(latitude#5730) AND isnotnull(longitude#5731))
+
+(5) Project [codegen id : 1]
+Output [3]: [mfid#5728 AS station#5733, latitude#5730, longitude#5731]
+Input [3]: [mfid#5728, latitude#5730, longitude#5731]
+
+(6) Filter
+Input [3]: [station#5733, lat#5835, lon#5836]
+Condition : isnotnull(station#5733)
+
+(7) Exchange
+Input [3]: [station#5733, lat#5835, lon#5836]
+Arguments: RoundRobinPartitioning(64), REPARTITION_BY_NUM, [plan_id=14265]
+
+(8) InMemoryTableScan
+Output [3]: [voisine#5837, lat_v#5838, lon_v#5839]
+Arguments: [voisine#5837, lat_v#5838, lon_v#5839], [isnotnull(voisine#5837)]
+
+(9) InMemoryRelation
+Arguments: [voisine#5837, lat_v#5838, lon_v#5839], StorageLevel(disk, memory, deserialized, 1 replicas)
+
+(10) Filter
+Input [3]: [voisine#5837, lat_v#5838, lon_v#5839]
+Condition : isnotnull(voisine#5837)
+
+(11) BroadcastExchange
+Input [3]: [voisine#5837, lat_v#5838, lon_v#5839]
+Arguments: IdentityBroadcastMode, [plan_id=14276]
+
+(12) BroadcastNestedLoopJoin
+Join type: Cross
+Join condition: (NOT (station#5733 = voisine#5837) AND ((ASIN(least(1.0, SQRT((POWER(SIN((RADIANS((lat_v#5838 - lat#5835)) / 2.0)), 2.0) + ((COS(RADIANS(lat#5835)) * COS(RADIANS(lat_v#5838))) * POWER(SIN((RADIANS((lon_v#5839 - lon#5836)) / 2.0)), 2.0)))))) * 12742.0) <= 50.0))
+
+(13) Project
+Output [3]: [station#5733, voisine#5837, (ASIN(least(1.0, SQRT((POWER(SIN((RADIANS((lat_v#5838 - lat#5835)) / 2.0)), 2.0) + ((COS(RADIANS(lat#5835)) * COS(RADIANS(lat_v#5838))) * POWER(SIN((RADIANS((lon_v#5839 - lon#5836)) / 2.0)), 2.0)))))) * 12742.0) AS distance_km#5847]
+Input [6]: [station#5733, lat#5835, lon#5836, voisine#5837, lat_v#5838, lon_v#5839]
+
+(14) Sort
+Input [3]: [station#5733, voisine#5837, distance_km#5847]
+Arguments: [station#5733 ASC NULLS FIRST, distance_km#5847 ASC NULLS FIRST, voisine#5837 ASC NULLS FIRST], false, 0
+
+(15) WindowGroupLimit
+Input [3]: [station#5733, voisine#5837, distance_km#5847]
+Arguments: [station#5733], [distance_km#5847 ASC NULLS FIRST, voisine#5837 ASC NULLS FIRST], row_number(), 3, Partial
+
+(16) Exchange
+Input [3]: [station#5733, voisine#5837, distance_km#5847]
+Arguments: hashpartitioning(station#5733, 200), ENSURE_REQUIREMENTS, [plan_id=14283]
+
+(17) Sort
+Input [3]: [station#5733, voisine#5837, distance_km#5847]
+Arguments: [station#5733 ASC NULLS FIRST, distance_km#5847 ASC NULLS FIRST, voisine#5837 ASC NULLS FIRST], false, 0
+
+(18) WindowGroupLimit
+Input [3]: [station#5733, voisine#5837, distance_km#5847]
+Arguments: [station#5733], [distance_km#5847 ASC NULLS FIRST, voisine#5837 ASC NULLS FIRST], row_number(), 3, Final
+
+(19) Window
+Input [3]: [station#5733, voisine#5837, distance_km#5847]
+Arguments: [row_number() windowspecdefinition(station#5733, distance_km#5847 ASC NULLS FIRST, voisine#5837 ASC NULLS FIRST, specifiedwindowframe(RowFrame, unboundedpreceding$(), currentrow$())) AS rang#5848], [station#5733], [distance_km#5847 ASC NULLS FIRST, voisine#5837 ASC NULLS FIRST]
+
+(20) Filter
+Input [4]: [station#5733, voisine#5837, distance_km#5847, rang#5848]
+Condition : (rang#5848 <= 3)
+
+(21) Project
+Output [4]: [station#5733, voisine#5837, rang#5848, distance_km#5847]
+Input [4]: [station#5733, voisine#5837, distance_km#5847, rang#5848]
+
+(22) AdaptiveSparkPlan
+Output [4]: [station#5733, voisine#5837, rang#5848, distance_km#5847]
+Arguments: isFinalPlan=false
+
+

@@ -1,0 +1,155 @@
+== Physical Plan ==
+AdaptiveSparkPlan (29)
++- Project (28)
+   +- Filter (27)
+      +- Window (26)
+         +- WindowGroupLimit (25)
+            +- Sort (24)
+               +- Exchange (23)
+                  +- WindowGroupLimit (22)
+                     +- Sort (21)
+                        +- Project (20)
+                           +- BroadcastHashJoin Inner BuildRight (19)
+                              :- Exchange (8)
+                              :  +- Project (7)
+                              :     +- Filter (6)
+                              :        +- InMemoryTableScan (1)
+                              :              +- InMemoryRelation (2)
+                              :                    +- * Project (5)
+                              :                       +- * Filter (4)
+                              :                          +- Scan csv  (3)
+                              +- BroadcastExchange (18)
+                                 +- Project (17)
+                                    +- Filter (16)
+                                       +- Generate (15)
+                                          +- Filter (14)
+                                             +- Generate (13)
+                                                +- Project (12)
+                                                   +- Filter (11)
+                                                      +- InMemoryTableScan (9)
+                                                            +- InMemoryRelation (10)
+                                                                  +- * Project (5)
+                                                                     +- * Filter (4)
+                                                                        +- Scan csv  (3)
+
+
+(1) InMemoryTableScan
+Output [3]: [latitude#5730, longitude#5731, station#5733]
+Arguments: [latitude#5730, longitude#5731, station#5733], [isnotnull(station#5733), isnotnull(FLOOR((latitude#5730 / 0.4496608029593653))), isnotnull(FLOOR((longitude#5731 / 0.7224167737788589)))]
+
+(2) InMemoryRelation
+Arguments: [station#5733, latitude#5730, longitude#5731], StorageLevel(disk, memory, deserialized, 1 replicas)
+
+(3) Scan csv 
+Output [3]: [mfid#5728, latitude#5730, longitude#5731]
+Batched: false
+Location: InMemoryFileIndex [file:/C:/Users/nadia/Downloads/weather-short-term-forecast/referentiel/postes_france.csv]
+PushedFilters: [IsNotNull(latitude), IsNotNull(longitude)]
+ReadSchema: struct<mfid:string,latitude:double,longitude:double>
+
+(4) Filter [codegen id : 1]
+Input [3]: [mfid#5728, latitude#5730, longitude#5731]
+Condition : (isnotnull(latitude#5730) AND isnotnull(longitude#5731))
+
+(5) Project [codegen id : 1]
+Output [3]: [mfid#5728 AS station#5733, latitude#5730, longitude#5731]
+Input [3]: [mfid#5728, latitude#5730, longitude#5731]
+
+(6) Filter
+Input [3]: [latitude#5730, longitude#5731, station#5733]
+Condition : ((isnotnull(station#5733) AND isnotnull(FLOOR((latitude#5730 / 0.4496608029593653)))) AND isnotnull(FLOOR((longitude#5731 / 0.7224167737788589))))
+
+(7) Project
+Output [5]: [station#5733, latitude#5730 AS lat#6627, longitude#5731 AS lon#6628, FLOOR((latitude#5730 / 0.4496608029593653)) AS case_lat#6625L, FLOOR((longitude#5731 / 0.7224167737788589)) AS case_lon#6626L]
+Input [3]: [latitude#5730, longitude#5731, station#5733]
+
+(8) Exchange
+Input [5]: [station#5733, lat#6627, lon#6628, case_lat#6625L, case_lon#6626L]
+Arguments: RoundRobinPartitioning(64), REPARTITION_BY_NUM, [plan_id=15986]
+
+(9) InMemoryTableScan
+Output [3]: [latitude#6640, longitude#6641, station#6643]
+Arguments: [latitude#6640, longitude#6641, station#6643], [isnotnull(station#6643)]
+
+(10) InMemoryRelation
+Arguments: [station#6643, latitude#6640, longitude#6641], StorageLevel(disk, memory, deserialized, 1 replicas)
+
+(11) Filter
+Input [3]: [latitude#6640, longitude#6641, station#6643]
+Condition : isnotnull(station#6643)
+
+(12) Project
+Output [5]: [station#6643 AS voisine#6629, latitude#6640 AS lat_v#6630, longitude#6641 AS lon_v#6631, FLOOR((latitude#6640 / 0.4496608029593653)) AS case_lat#6644L, FLOOR((longitude#6641 / 0.7224167737788589)) AS case_lon#6645L]
+Input [3]: [latitude#6640, longitude#6641, station#6643]
+
+(13) Generate
+Input [5]: [voisine#6629, lat_v#6630, lon_v#6631, case_lat#6644L, case_lon#6645L]
+Arguments: explode([-1,0,1]), [voisine#6629, lat_v#6630, lon_v#6631, case_lat#6644L, case_lon#6645L], false, [d_lat#6633]
+
+(14) Filter
+Input [6]: [voisine#6629, lat_v#6630, lon_v#6631, case_lat#6644L, case_lon#6645L, d_lat#6633]
+Condition : isnotnull((case_lat#6644L + cast(d_lat#6633 as bigint)))
+
+(15) Generate
+Input [6]: [voisine#6629, lat_v#6630, lon_v#6631, case_lat#6644L, case_lon#6645L, d_lat#6633]
+Arguments: explode([-1,0,1]), [voisine#6629, lat_v#6630, lon_v#6631, case_lat#6644L, case_lon#6645L, d_lat#6633], false, [d_lon#6635]
+
+(16) Filter
+Input [7]: [voisine#6629, lat_v#6630, lon_v#6631, case_lat#6644L, case_lon#6645L, d_lat#6633, d_lon#6635]
+Condition : isnotnull((case_lon#6645L + cast(d_lon#6635 as bigint)))
+
+(17) Project
+Output [5]: [voisine#6629, lat_v#6630, lon_v#6631, (case_lat#6644L + cast(d_lat#6633 as bigint)) AS case_lat#6636L, (case_lon#6645L + cast(d_lon#6635 as bigint)) AS case_lon#6637L]
+Input [7]: [voisine#6629, lat_v#6630, lon_v#6631, case_lat#6644L, case_lon#6645L, d_lat#6633, d_lon#6635]
+
+(18) BroadcastExchange
+Input [5]: [voisine#6629, lat_v#6630, lon_v#6631, case_lat#6636L, case_lon#6637L]
+Arguments: HashedRelationBroadcastMode(List(input[3, bigint, true], input[4, bigint, true]),false), [plan_id=16003]
+
+(19) BroadcastHashJoin
+Left keys [2]: [case_lat#6625L, case_lon#6626L]
+Right keys [2]: [case_lat#6636L, case_lon#6637L]
+Join type: Inner
+Join condition: (NOT (station#5733 = voisine#6629) AND ((ASIN(least(1.0, SQRT((POWER(SIN((RADIANS((lat_v#6630 - lat#6627)) / 2.0)), 2.0) + ((COS(RADIANS(lat#6627)) * COS(RADIANS(lat_v#6630))) * POWER(SIN((RADIANS((lon_v#6631 - lon#6628)) / 2.0)), 2.0)))))) * 12742.0) <= 50.0))
+
+(20) Project
+Output [3]: [station#5733, voisine#6629, (ASIN(least(1.0, SQRT((POWER(SIN((RADIANS((lat_v#6630 - lat#6627)) / 2.0)), 2.0) + ((COS(RADIANS(lat#6627)) * COS(RADIANS(lat_v#6630))) * POWER(SIN((RADIANS((lon_v#6631 - lon#6628)) / 2.0)), 2.0)))))) * 12742.0) AS distance_km#6647]
+Input [10]: [station#5733, lat#6627, lon#6628, case_lat#6625L, case_lon#6626L, voisine#6629, lat_v#6630, lon_v#6631, case_lat#6636L, case_lon#6637L]
+
+(21) Sort
+Input [3]: [station#5733, voisine#6629, distance_km#6647]
+Arguments: [station#5733 ASC NULLS FIRST, distance_km#6647 ASC NULLS FIRST, voisine#6629 ASC NULLS FIRST], false, 0
+
+(22) WindowGroupLimit
+Input [3]: [station#5733, voisine#6629, distance_km#6647]
+Arguments: [station#5733], [distance_km#6647 ASC NULLS FIRST, voisine#6629 ASC NULLS FIRST], row_number(), 3, Partial
+
+(23) Exchange
+Input [3]: [station#5733, voisine#6629, distance_km#6647]
+Arguments: hashpartitioning(station#5733, 200), ENSURE_REQUIREMENTS, [plan_id=16010]
+
+(24) Sort
+Input [3]: [station#5733, voisine#6629, distance_km#6647]
+Arguments: [station#5733 ASC NULLS FIRST, distance_km#6647 ASC NULLS FIRST, voisine#6629 ASC NULLS FIRST], false, 0
+
+(25) WindowGroupLimit
+Input [3]: [station#5733, voisine#6629, distance_km#6647]
+Arguments: [station#5733], [distance_km#6647 ASC NULLS FIRST, voisine#6629 ASC NULLS FIRST], row_number(), 3, Final
+
+(26) Window
+Input [3]: [station#5733, voisine#6629, distance_km#6647]
+Arguments: [row_number() windowspecdefinition(station#5733, distance_km#6647 ASC NULLS FIRST, voisine#6629 ASC NULLS FIRST, specifiedwindowframe(RowFrame, unboundedpreceding$(), currentrow$())) AS rang#6648], [station#5733], [distance_km#6647 ASC NULLS FIRST, voisine#6629 ASC NULLS FIRST]
+
+(27) Filter
+Input [4]: [station#5733, voisine#6629, distance_km#6647, rang#6648]
+Condition : (rang#6648 <= 3)
+
+(28) Project
+Output [4]: [station#5733, voisine#6629, rang#6648, distance_km#6647]
+Input [4]: [station#5733, voisine#6629, distance_km#6647, rang#6648]
+
+(29) AdaptiveSparkPlan
+Output [4]: [station#5733, voisine#6629, rang#6648, distance_km#6647]
+Arguments: isFinalPlan=false
+
+

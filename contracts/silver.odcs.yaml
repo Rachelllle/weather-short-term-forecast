@@ -60,9 +60,9 @@ schema:
         mustBe: 0
       - type: sql
         name: jour_complet_coherent
-        description: Un jour complet a au moins 40 observations.
+        description: Un jour complet a au moins les 5/6 des observations habituelles de sa station (40 sur 48, 20 sur 24), jamais moins de 20.
         dimension: consistency
-        query: SELECT COUNT(*) FROM journaliere WHERE jour_complet AND (n_obs IS NULL OR n_obs < 40)
+        query: SELECT COUNT(*) FROM journaliere WHERE jour_complet AND (n_obs IS NULL OR n_obs < 20)
         mustBe: 0
     properties:
       - name: station
@@ -145,7 +145,7 @@ schema:
         logicalType: boolean
         physicalType: BOOLEAN
         required: true
-        description: Vrai si le jour compte au moins 40 observations (n_obs >= 40). Le Gold vide les mesures des jours incomplets.
+        description: Vrai si le jour compte au moins les 5/6 des observations habituelles de sa station (40 sur 48, 20 sur 24). Le Gold vide les mesures des jours incomplets.
       - name: temperatures_invalides
         logicalType: boolean
         physicalType: BOOLEAN
@@ -358,4 +358,4 @@ customProperties:
   - property: upstreamContract
     value: contracts/bronze.odcs.yaml
   - property: controlesQualite
-    value: "Q1 clé ou date illisible (INVALIDE), Q2 tn > tx (INVALIDE), Q3 température hors de [-40, 50] (INVALIDE), Q4 rr négatif ou supérieur à 400 (SUSPECT), Q5 tm hors de [tn, tx] (SUSPECT), Q6 jour incomplet : moins de 40 observations ou tm absent (SUSPECT)"
+    value: "Q1 clé ou date illisible (INVALIDE), Q2 tn > tx (INVALIDE), Q3 température hors de [-40, 50] (INVALIDE), Q4 rr négatif ou supérieur à 400 (SUSPECT), Q5 tm hors de [tn, tx] (SUSPECT), Q6 jour incomplet : moins des 5/6 des observations habituelles de la station (40 sur 48, 20 sur 24) ou tm absent (SUSPECT)"
